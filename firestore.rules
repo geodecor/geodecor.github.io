@@ -196,6 +196,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidOrderChangedFields(data, prev) {
+      let changed = data.diff(prev).affectedKeys();
+      return (!changed.hasAny(['orderNumber']) || (data.orderNumber is number && data.orderNumber >= 1 && data.orderNumber <= 10000000))
+        && (!changed.hasAny(['year']) || isValidYearStr(data.year))
+        && (!changed.hasAny(['clientName']) || (data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 150))
+        && (!changed.hasAny(['phone']) || (data.phone is string && data.phone.size() <= 60))
+        && (!changed.hasAny(['email']) || (data.email is string && data.email.size() <= 150))
+        && (!changed.hasAny(['items']) || (data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && isValidOrderFirstItem(data.items[0])))
+        && (!changed.hasAny(['cncCost']) || (data.cncCost is number && data.cncCost >= 0 && data.cncCost <= 10000000))
+        && (!changed.hasAny(['totalCost']) || (data.totalCost is number && data.totalCost >= 0 && data.totalCost <= 100000000))
+        && (!changed.hasAny(['manualTotal']) || data.manualTotal is bool)
+        && (!changed.hasAny(['confirmed']) || data.confirmed is bool)
+        && (!changed.hasAny(['confirmedDate']) || isValidOptionalIsoDate(data.confirmedDate))
+        && (!changed.hasAny(['completed']) || data.completed is bool)
+        && (!changed.hasAny(['completedDate']) || isValidOptionalIsoDate(data.completedDate))
+        && (!changed.hasAny(['needsInvoice']) || data.needsInvoice is bool)
+        && (!changed.hasAny(['taxId']) || (data.taxId is string && data.taxId.size() <= 40))
+        && (!changed.hasAny(['note']) || (data.note is string && data.note.size() <= 1000));
+    }
+
     function isValidCatalogCategory(val) {
       return val is string && val.size() <= 40 && (
         val == 'MDF' ||
@@ -471,9 +491,9 @@ service cloud.firestore {
         && isValidId(orderId)
         && existing().workspaceId == 'geodecor'
         && incoming().workspaceId == existing().workspaceId
-        && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt
-        && incoming().createdDate == existing().createdDate
+        && (!('createdBy' in existing()) ? !('createdBy' in incoming()) : ('createdBy' in incoming() && incoming().createdBy == existing().createdBy))
+        && (!('createdAt' in existing()) ? !('createdAt' in incoming()) : ('createdAt' in incoming() && incoming().createdAt == existing().createdAt))
+        && (!('createdDate' in existing()) ? !('createdDate' in incoming()) : ('createdDate' in incoming() && incoming().createdDate == existing().createdDate))
         && incoming().updatedAt == request.time
         && (
           // Action: Staff move order to Trash (soft delete with 30-day retention, resilient for legacy orders)
@@ -496,8 +516,8 @@ service cloud.firestore {
             && incoming().totalCost is number && incoming().totalCost >= 0 && incoming().totalCost <= 100000000
             && incoming().manualTotal is bool
             && incoming().diff(existing()).affectedKeys().hasOnly(['cncCost', 'totalCost', 'manualTotal', 'updatedAt'])) ||
-          // Full content edits strictly enforce isValidOrder(incoming())
-          (isValidOrder(incoming()) && (
+          // Content edits validate every changed field strictly (and stay resilient for legacy/imported orders)
+          (isValidOrderChangedFields(incoming(), existing()) && (
             // Action: Admin full edit including orderNumber or year (createdDate remains immutable)
             (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
               'orderNumber', 'year', 'clientName', 'phone', 'email', 'items',
