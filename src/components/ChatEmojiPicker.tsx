@@ -258,7 +258,7 @@ export const ChatEmojiPicker: React.FC<ChatEmojiPickerProps> = ({
             disabled={disabled}
             title="სმაილები"
             aria-label="სმაილების გახსნა"
-            className={`h-9 w-9 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${
+            className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${
               open
                 ? 'surface-primary-soft'
                 : 'text-muted-foreground hover:text-foreground hover:bg-muted'
@@ -266,7 +266,7 @@ export const ChatEmojiPicker: React.FC<ChatEmojiPickerProps> = ({
           />
         }
       >
-        <Smile className="w-5 h-5" />
+        <Smile className="w-4 h-4" />
       </PopoverTrigger>
 
       <PopoverContent

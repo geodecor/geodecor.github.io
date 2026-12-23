@@ -54,6 +54,7 @@ import {
   clampNum,
   clampStr,
   DEFAULT_YEARS,
+  getSummaryRateSlots,
   type InventoryItemDoc,
   isOrderSpam,
   isOrderSpamExpiredToTrash,
@@ -100,7 +101,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { OrdersTab } from './components/OrdersTab';
 import { type OrderFormPayload, OrderModal } from './components/OrderModal';
 import { CatalogTab } from './components/CatalogTab';
-import { SummaryTab } from './components/SummaryTab';
+import { type RatePatch, SummaryTab } from './components/SummaryTab';
 import { InventoryTab } from './components/InventoryTab';
 import { TeamModal } from './components/TeamModal';
 import { TrashModal } from './components/TrashModal';
@@ -1729,7 +1730,28 @@ export default function App() {
   };
 
   const saveWorkspaceSettingsPatch = async (
-    patch: Partial<Pick<WorkspaceSettings, 'theme' | 'years' | 'rate1' | 'rate2' | 'seeded' | 'nextOrderSeq'>>
+    patch: Partial<
+      Pick<
+        WorkspaceSettings,
+        | 'theme'
+        | 'years'
+        | 'rate1'
+        | 'rate2'
+        | 'rate1Label'
+        | 'rate2Label'
+        | 'rate3Enabled'
+        | 'rate3Label'
+        | 'rate3'
+        | 'rate4Enabled'
+        | 'rate4Label'
+        | 'rate4'
+        | 'rate5Enabled'
+        | 'rate5Label'
+        | 'rate5'
+        | 'seeded'
+        | 'nextOrderSeq'
+      >
+    >
   ) => {
     const settingsRef = doc(db, 'settings', 'workspace');
     if (!settingsDocExists && isRealAdmin) {
@@ -2338,11 +2360,27 @@ export default function App() {
     }
   };
 
-  const handleUpdateRate = async (key: 'rate1' | 'rate2', val: number) => {
+  const handleUpdateRateSettings = async (patch: RatePatch, activityText: string) => {
     if (!isRealAdmin) return;
+    const cleanPatch: RatePatch = {};
+    if (patch.rate1 !== undefined) cleanPatch.rate1 = clampNum(Number(patch.rate1), 0, 100);
+    if (patch.rate2 !== undefined) cleanPatch.rate2 = clampNum(Number(patch.rate2), 0, 100);
+    if (patch.rate3 !== undefined) cleanPatch.rate3 = clampNum(Number(patch.rate3), 0, 100);
+    if (patch.rate4 !== undefined) cleanPatch.rate4 = clampNum(Number(patch.rate4), 0, 100);
+    if (patch.rate5 !== undefined) cleanPatch.rate5 = clampNum(Number(patch.rate5), 0, 100);
+    if (patch.rate1Label !== undefined) cleanPatch.rate1Label = clampStr(patch.rate1Label, 40).trim();
+    if (patch.rate2Label !== undefined) cleanPatch.rate2Label = clampStr(patch.rate2Label, 40).trim();
+    if (patch.rate3Label !== undefined) cleanPatch.rate3Label = clampStr(patch.rate3Label, 40).trim();
+    if (patch.rate4Label !== undefined) cleanPatch.rate4Label = clampStr(patch.rate4Label, 40).trim();
+    if (patch.rate5Label !== undefined) cleanPatch.rate5Label = clampStr(patch.rate5Label, 40).trim();
+    if (patch.rate3Enabled !== undefined) cleanPatch.rate3Enabled = Boolean(patch.rate3Enabled);
+    if (patch.rate4Enabled !== undefined) cleanPatch.rate4Enabled = Boolean(patch.rate4Enabled);
+    if (patch.rate5Enabled !== undefined) cleanPatch.rate5Enabled = Boolean(patch.rate5Enabled);
+    if (Object.keys(cleanPatch).length === 0) return;
+
     try {
-      await saveWorkspaceSettingsPatch({ [key]: val });
-      await logActivity(`შეცვალა წლიური შეჯამების განაკვეთი (${val}%)`, 0, 'summary');
+      await saveWorkspaceSettingsPatch(cleanPatch);
+      await logActivity(activityText, 0, 'summary');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, 'settings/workspace');
     }
@@ -2874,7 +2912,17 @@ export default function App() {
         fetchAllOrdersForYear(safeYear),
         fetchYearArchiveDoc(safeYear),
       ]);
-      await exportYearOrdersToExcel(safeYear, yearOrders, settings.rate1, settings.rate2, freshArch);
+      const activeRateConfigs = getSummaryRateSlots(settings)
+        .filter((r) => r.enabled)
+        .map((r) => ({ label: r.label, percent: r.percent }));
+      await exportYearOrdersToExcel(
+        safeYear,
+        yearOrders,
+        settings.rate1,
+        settings.rate2,
+        freshArch,
+        activeRateConfigs
+      );
       showToast(`${safeYear} წლის შეკვეთები ჩამოიტვირთა Excel ფაილად`, 'success');
     } catch (err) {
       reportActionError(err, OperationType.LIST, 'orders', 'Excel ექსპორტი ვერ მოხერხდა');
@@ -2896,12 +2944,16 @@ export default function App() {
       }
 
       // 1. Export formatted Excel backup using FRESH archive totals BEFORE deleting anything
+      const activeRateConfigs = getSummaryRateSlots(settings)
+        .filter((r) => r.enabled)
+        .map((r) => ({ label: r.label, percent: r.percent }));
       await exportYearOrdersToExcel(
         safeYear,
         yearOrders,
         settings.rate1,
         settings.rate2,
-        existingArch
+        existingArch,
+        activeRateConfigs
       );
 
       // 2. Group completed totals by ACTUAL completion year so cross-year orders stay in Summary
@@ -4139,15 +4191,15 @@ export default function App() {
               </Button>
 
               {notifDropdownOpen && (
-                <Card className="absolute right-0 mt-2 w-80 sm:w-96 p-4 z-50 border border-border shadow-2xl">
-                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-border">
-                    <span className="font-bold text-sm text-foreground">ცვლილებების ისტორია</span>
-                    <div className="flex items-center gap-2.5">
+                <Card className="absolute right-0 mt-1.5 w-72 sm:w-80 p-3 z-50 border border-border shadow-2xl">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-border">
+                    <span className="font-bold text-xs text-foreground">ცვლილებების ისტორია</span>
+                    <div className="flex items-center gap-2">
                       {browserNotifPermission === 'default' && (
                         <button
                           type="button"
                           onClick={() => void handleEnableBrowserNotifications()}
-                          className="text-xs font-medium text-primary hover:underline cursor-pointer"
+                          className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
                         >
                           ბრაუზერის შეტყობინება
                         </button>
@@ -4156,32 +4208,32 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => void handleClearNotifications()}
-                          className="text-xs font-semibold text-destructive hover:underline cursor-pointer"
+                          className="text-[11px] font-semibold text-destructive hover:underline cursor-pointer"
                         >
                           გასუფთავება
                         </button>
                       )}
                     </div>
                   </div>
-                  <div className="max-h-80 overflow-y-auto divide-y divide-border mt-1">
+                  <div className="max-h-72 overflow-y-auto divide-y divide-border mt-0.5">
                     {visibleNotifications.length === 0 ? (
-                      <div className="py-6 text-center text-sm text-muted-foreground">
+                      <div className="py-5 text-center text-xs text-muted-foreground">
                         შეტყობინებები არ არის
                       </div>
                     ) : (
                       visibleNotifications.map((n) => (
                         <div
                           key={n.id}
-                          className="py-3 px-1 flex items-start justify-between gap-2.5"
+                          className="py-2 px-0.5 flex items-start justify-between gap-2"
                         >
-                          <div className="text-sm">
-                            <div className="font-semibold text-foreground">
+                          <div className="text-[11px] min-w-0">
+                            <div className="font-semibold text-foreground leading-snug">
                               {n.actorLabel}{' '}
-                              <span className="font-mono text-xs text-muted-foreground font-normal ml-1 tabular-nums">
+                              <span className="font-mono text-[10px] text-muted-foreground font-normal ml-1 tabular-nums">
                                 {n.timeText}
                               </span>
                             </div>
-                            <div className="text-muted-foreground mt-0.5 leading-snug">
+                            <div className="text-muted-foreground mt-0.5 leading-snug break-words">
                               {n.text}
                             </div>
                           </div>
@@ -4189,7 +4241,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => handleJumpToOrder(n.orderNumber)}
-                              className="text-xs font-semibold text-primary hover:underline shrink-0 mt-0.5 cursor-pointer"
+                              className="text-[11px] font-semibold text-primary hover:underline shrink-0 mt-0.5 cursor-pointer"
                             >
                               ნახვა
                             </button>
@@ -4447,12 +4499,11 @@ export default function App() {
             yearArchive={yearArchive}
             activeOrderCountInYear={currentYearOrders.length}
             hasMoreOrdersInYear={orders.length >= ordersPageLimit}
-            rate1={settings.rate1}
-            rate2={settings.rate2}
+            rateSlots={getSummaryRateSlots(settings)}
             archiving={archivingYear}
             checkingCrossYear={checkingCrossYear}
             crossYearChecked={crossYearCheckedYear === currentYear}
-            onUpdateRate={handleUpdateRate}
+            onUpdateRateSettings={handleUpdateRateSettings}
             onExportYearExcel={handleExportYearExcel}
             onArchiveYear={handleArchiveYear}
             onCheckCrossYear={handleCheckCrossYearSummary}

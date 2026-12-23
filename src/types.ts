@@ -31,15 +31,80 @@ export type CatalogCategory =
   | 'სტანდარტული';
 export type ToolType = 'bit' | 'collet';
 
+export type RateSlotIndex = 1 | 2 | 3 | 4 | 5;
+
+export interface SummaryRateConfig {
+  slot: RateSlotIndex;
+  label: string;
+  defaultLabel: string;
+  percent: number;
+  enabled: boolean;
+}
+
 export interface WorkspaceSettings {
   workspaceId: string;
   theme: ThemeKey;
   years: string[];
   rate1: number;
   rate2: number;
+  rate1Label?: string;
+  rate2Label?: string;
+  rate3Enabled?: boolean;
+  rate3Label?: string;
+  rate3?: number;
+  rate4Enabled?: boolean;
+  rate4Label?: string;
+  rate4?: number;
+  rate5Enabled?: boolean;
+  rate5Label?: string;
+  rate5?: number;
   seeded: boolean;
   nextOrderSeq: number;
   updatedAt?: Timestamp;
+}
+
+export function getSummaryRateSlots(settings: WorkspaceSettings): SummaryRateConfig[] {
+  const cleanLabel = (raw: string | undefined, fallback: string) => {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    return trimmed || fallback;
+  };
+  return [
+    {
+      slot: 1,
+      label: cleanLabel(settings.rate1Label, 'განაკვეთი 1'),
+      defaultLabel: 'განაკვეთი 1',
+      percent: typeof settings.rate1 === 'number' ? settings.rate1 : 15,
+      enabled: true,
+    },
+    {
+      slot: 2,
+      label: cleanLabel(settings.rate2Label, 'განაკვეთი 2'),
+      defaultLabel: 'განაკვეთი 2',
+      percent: typeof settings.rate2 === 'number' ? settings.rate2 : 9,
+      enabled: true,
+    },
+    {
+      slot: 3,
+      label: cleanLabel(settings.rate3Label, 'განაკვეთი 3'),
+      defaultLabel: 'განაკვეთი 3',
+      percent: typeof settings.rate3 === 'number' ? settings.rate3 : 0,
+      enabled: Boolean(settings.rate3Enabled),
+    },
+    {
+      slot: 4,
+      label: cleanLabel(settings.rate4Label, 'განაკვეთი 4'),
+      defaultLabel: 'განაკვეთი 4',
+      percent: typeof settings.rate4 === 'number' ? settings.rate4 : 0,
+      enabled: Boolean(settings.rate4Enabled),
+    },
+    {
+      slot: 5,
+      label: cleanLabel(settings.rate5Label, 'განაკვეთი 5'),
+      defaultLabel: 'განაკვეთი 5',
+      percent: typeof settings.rate5 === 'number' ? settings.rate5 : 0,
+      enabled: Boolean(settings.rate5Enabled),
+    },
+  ];
 }
 
 export interface MemberProfile {

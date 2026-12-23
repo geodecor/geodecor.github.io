@@ -60,6 +60,93 @@ function isSmallEmojiOnly(raw: string): boolean {
   }
 }
 
+const URL_SPLIT_RE = /(https?:\/\/[^\s]+|www\.[^\s]+)/gi;
+const URL_TEST_RE = /^(https?:\/\/|www\.)/i;
+
+const EXPLICIT_EMOTICON_RE =
+  /(?<![/\\:])(?:(<3)(?![\p{L}\p{N}])|(:-?[Dდd]{2,})(?![\p{L}\p{N}\\])|(:-?[Dდd])(?![\p{L}\p{N}\\])|(?:(?<=^|[\s"'„,])(=[Dდd]+)(?![\p{L}\p{N}\\])|(?<=^|[\s"'„,])(=\)+)(?![\p{L}\p{N}]))|(;-?\)+)(?![\p{L}\p{N}])|(:-?\*+)(?![\p{L}\p{N}])|(:-?[Ppპ]+)(?![\p{L}\p{N}\\])|(:-?\)+)|((?::|;)-?\({2,})|(:-?\())/gu;
+
+function convertStandaloneParens(input: string): string {
+  // Compute indices of parentheses that belong to a balanced (...) pair so
+  // expressions like ((ტესტი)) or (შენიშვნა) are never corrupted.
+  const matched = new Set<number>();
+  const stack: number[] = [];
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '(') {
+      stack.push(i);
+    } else if (ch === ')' && stack.length > 0) {
+      const openIdx = stack.pop()!;
+      matched.add(openIdx);
+      matched.add(i);
+    }
+  }
+
+  let out = '';
+  let i = 0;
+  while (i < input.length) {
+    const ch = input[i];
+    if ((ch === ')' || ch === '(') && !matched.has(i)) {
+      let j = i;
+      while (j < input.length && input[j] === ch && !matched.has(j)) {
+        j++;
+      }
+      const runLen = j - i;
+      if (runLen >= 2) {
+        out += ch === ')' ? '😊' : '😔';
+      } else {
+        out += input.slice(i, j);
+      }
+      i = j;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
+
+function convertEmoticonsInSegment(segment: string): string {
+  const withExplicit = segment.replace(
+    EXPLICIT_EMOTICON_RE,
+    (
+      match,
+      heart,
+      multiLaugh,
+      singleLaugh,
+      eqLaugh,
+      eqSmile,
+      wink,
+      kiss,
+      tongue,
+      colonSmile,
+      multiSad,
+      singleSad
+    ) => {
+      if (heart) return '❤️';
+      if (multiLaugh) return '😂';
+      if (singleLaugh || eqLaugh) return '😄';
+      if (eqSmile || colonSmile) return '😊';
+      if (wink) return '😉';
+      if (kiss) return '😘';
+      if (tongue) return '😛';
+      if (multiSad) return '😢';
+      if (singleSad) return '😔';
+      return match;
+    }
+  );
+  return convertStandaloneParens(withExplicit);
+}
+
+export function convertEmoticonsToEmoji(raw: string): string {
+  if (!raw) return raw;
+  return raw
+    .split(URL_SPLIT_RE)
+    .map((part) => (URL_TEST_RE.test(part) ? part : convertEmoticonsInSegment(part)))
+    .join('');
+}
+
+
 export const ChatWidget: React.FC<ChatWidgetProps> = ({
   messages,
   currentUid,
@@ -114,7 +201,8 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
 
   const sendMessageContent = async (rawText: string, rawRef: string) => {
     const cleanRef = clampStr(rawRef, 30);
-    const cleanText = clampStr(rawText, 1000) || (cleanRef ? `შეკვეთა ${cleanRef}` : '');
+    const convertedText = convertEmoticonsToEmoji(rawText);
+    const cleanText = clampStr(convertedText, 1000) || (cleanRef ? `შეკვეთა ${cleanRef}` : '');
     if (!cleanText || sending) return;
     setSending(true);
     setEmojiOpen(false);
@@ -163,15 +251,10 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   return (
     <div className="fixed bottom-5 right-5 z-50 print:hidden">
       {isOpen && (
-        <Card className="mb-3 w-[360px] sm:w-[420px] border border-border shadow-2xl overflow-hidden flex flex-col py-0">
-          <div className="bg-muted/70 px-4 py-3.5 border-b border-border flex items-center justify-between">
-            <div>
-              <div className="font-bold text-sm text-foreground">შიდა სამუშაო ჩათი</div>
-              <div className="text-xs text-muted-foreground mt-0.5">
-                ადმინი · CNC ოპერატორი · ბუღალტერი
-              </div>
-            </div>
-            <div className="flex items-center gap-1">
+        <Card className="w-[360px] sm:w-[400px] border border-border shadow-2xl overflow-hidden flex flex-col py-0">
+          <div className="bg-muted/70 px-3.5 py-2 border-b border-border flex items-center justify-between">
+            <div className="font-bold text-xs text-foreground">შიდა სამუშაო ჩათი</div>
+            <div className="flex items-center gap-0.5">
               {messages.length > 0 && (
                 <DropdownMenu>
                   <DropdownMenuTrigger
@@ -181,13 +264,13 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
                         variant="ghost"
                         size="icon"
                         disabled={deletingBusy}
-                        className="h-9 w-9 text-muted-foreground hover:text-foreground"
+                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
                         title="ჩათის წაშლა / გასუფთავება"
                         aria-label="ჩათის წაშლა"
                       />
                     }
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-3.5 h-3.5" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-56">
                     <DropdownMenuItem
@@ -225,17 +308,17 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
                 variant="ghost"
                 size="icon"
                 onClick={onToggle}
-                className="h-9 w-9"
+                className="h-8 w-8"
                 aria-label="ჩათის დახურვა"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </Button>
             </div>
           </div>
 
-          <div ref={feedRef} className="h-80 overflow-y-auto p-4 space-y-4 bg-background">
+          <div ref={feedRef} className="h-[360px] overflow-y-auto p-3 space-y-2.5 bg-background">
             {messages.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
+              <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
                 ჯერ მესიჯები არ არის
               </div>
             ) : (
@@ -256,12 +339,13 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
                   parsedOrderNum > 0 ? ordersByNumber.get(parsedOrderNum) ?? null : null;
                 const hideAutoText =
                   Boolean(linkedOrder) && msg.text === `შეკვეთა ${msg.orderRef}`;
-                const bigEmojiOnly = !msg.orderRef && isSmallEmojiOnly(msg.text);
+                const displayText = hideAutoText ? msg.text : convertEmoticonsToEmoji(msg.text);
+                const bigEmojiOnly = !msg.orderRef && isSmallEmojiOnly(displayText);
 
                 return (
                   <div
                     key={msg.id}
-                    className={`group flex items-end gap-2 ${isMe ? 'flex-row-reverse' : 'flex-row'}`}
+                    className={`group flex items-end gap-1.5 ${isMe ? 'flex-row-reverse' : 'flex-row'}`}
                   >
                     {/* Sender Avatar (Profile Photo or Initial) */}
                     {showPhoto ? (
@@ -270,11 +354,11 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
                         alt={msg.senderName}
                         referrerPolicy="no-referrer"
                         onError={() => markPhotoFailed(avatarPhoto)}
-                        className="size-7 rounded-full object-cover border border-border shrink-0 mb-0.5"
+                        className="size-6 rounded-full object-cover border border-border shrink-0 mb-0.5"
                       />
                     ) : (
                       <div
-                        className="size-7 rounded-full bg-secondary border border-border flex items-center justify-center text-xs font-semibold text-foreground shrink-0 mb-0.5"
+                        className="size-6 rounded-full bg-secondary border border-border flex items-center justify-center text-[10px] font-semibold text-foreground shrink-0 mb-0.5"
                         title={`${msg.senderName} (${roleLabel})`}
                       >
                         {roleInitial}
@@ -282,15 +366,15 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
                     )}
 
                     <div
-                      className={`flex flex-col min-w-0 max-w-[82%] ${isMe ? 'items-end' : 'items-start'}`}
+                      className={`flex flex-col min-w-0 max-w-[84%] ${isMe ? 'items-end' : 'items-start'}`}
                     >
                       <div
-                        className={`flex items-center gap-1.5 mb-1 ${isMe ? 'flex-row-reverse' : 'flex-row'}`}
+                        className={`flex items-center gap-1 mb-0.5 ${isMe ? 'flex-row-reverse' : 'flex-row'}`}
                       >
-                        <span className="text-xs font-semibold text-muted-foreground truncate">
+                        <span className="text-[11px] font-semibold text-muted-foreground truncate">
                           {msg.senderName} ({roleLabel})
                         </span>
-                        <span className="text-[11px] font-mono text-muted-foreground tabular-nums shrink-0">
+                        <span className="text-[10px] font-mono text-muted-foreground tabular-nums shrink-0">
                           {msg.timeText}
                         </span>
                         <DropdownMenu>
@@ -342,8 +426,8 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
                       <div
                         className={
                           bigEmojiOnly
-                            ? 'px-1 py-0.5 text-[34px] leading-tight select-text'
-                            : `w-full rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                            ? 'px-1 py-0.5 text-[28px] leading-tight select-text'
+                            : `w-full rounded-2xl px-3 py-1.5 text-xs leading-snug ${
                                 isMe
                                   ? 'bg-primary text-primary-foreground rounded-br-sm font-medium'
                                   : 'bg-secondary text-secondary-foreground border border-border rounded-bl-sm'
@@ -354,8 +438,8 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
                           <button
                             type="button"
                             onClick={() => onJumpToOrder(linkedOrder.orderNumber)}
-                            className={`w-full text-left rounded-xl border p-2.5 transition-colors cursor-pointer ${
-                              !hideAutoText ? 'mb-2' : ''
+                            className={`w-full text-left rounded-lg border p-2 transition-colors cursor-pointer ${
+                              !hideAutoText ? 'mb-1.5' : ''
                             } ${
                               isMe
                                 ? 'bg-primary-foreground/12 border-primary-foreground/20 text-primary-foreground hover:bg-primary-foreground/18'
@@ -363,34 +447,34 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
                             }`}
                           >
                             <div className="flex items-baseline justify-between gap-2">
-                              <div className="font-semibold text-xs leading-snug min-w-0">
-                                <span className="font-mono font-bold mr-1.5">
+                              <div className="font-semibold text-[11px] leading-snug min-w-0">
+                                <span className="font-mono font-bold mr-1">
                                   #{linkedOrder.orderNumber}
                                 </span>
                                 <span className="break-words">{linkedOrder.clientName}</span>
                               </div>
-                              <span className="text-xs font-bold tabular-nums shrink-0">
+                              <span className="text-[11px] font-bold tabular-nums shrink-0">
                                 CNC: {formatGel(linkedOrder.cncCost)}
                               </span>
                             </div>
 
                             {linkedOrder.phone && (
-                              <div className="mt-1 flex items-center gap-1 text-[11px] opacity-85 tabular-nums">
-                                <Phone className="size-3 shrink-0" />
+                              <div className="mt-0.5 flex items-center gap-1 text-[10px] opacity-85 tabular-nums">
+                                <Phone className="size-2.5 shrink-0" />
                                 <span>{linkedOrder.phone}</span>
                               </div>
                             )}
 
                             {linkedOrder.items && linkedOrder.items.length > 0 && (
                               <div
-                                className={`mt-1.5 pt-1.5 border-t space-y-0.5 ${
+                                className={`mt-1 pt-1 border-t space-y-0.5 ${
                                   isMe ? 'border-primary-foreground/15' : 'border-border'
                                 }`}
                               >
                                 {linkedOrder.items.map((item, idx) => (
                                   <div
                                     key={idx}
-                                    className="flex items-baseline justify-between gap-2 text-[11px] leading-snug"
+                                    className="flex items-baseline justify-between gap-2 text-[10px] leading-snug"
                                   >
                                     <span className="opacity-90 break-words">{item.name}</span>
                                     <span className="font-semibold tabular-nums shrink-0">
@@ -408,14 +492,14 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
                               onClick={() => {
                                 if (parsedOrderNum > 0) onJumpToOrder(parsedOrderNum);
                               }}
-                              className="inline-block font-mono text-xs font-bold underline underline-offset-2 mr-1.5 cursor-pointer"
+                              className="inline-block font-mono text-[11px] font-bold underline underline-offset-2 mr-1 cursor-pointer"
                             >
                               {msg.orderRef}
                             </button>
                           )
                         )}
 
-                        {!hideAutoText && <span className="break-words">{msg.text}</span>}
+                        {!hideAutoText && <span className="break-words">{displayText}</span>}
                       </div>
                     </div>
                   </div>
@@ -426,12 +510,12 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
 
           <form
             onSubmit={handleSubmit}
-            className="p-3.5 bg-card border-t border-border space-y-2.5"
+            className="p-2.5 bg-card border-t border-border space-y-2"
           >
             <select
               value={orderRef}
               onChange={(e) => setOrderRef(e.target.value)}
-              className="w-full h-9 rounded-lg border border-input bg-background px-2.5 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring"
+              className="w-full h-8 rounded-lg border border-input bg-background px-2 text-[11px] text-foreground outline-none focus:ring-2 focus:ring-ring"
             >
               <option value="">შეკვეთის მიბმა (არასავალდებულო)</option>
               {orders.slice(0, 50).map((o) => (
@@ -443,7 +527,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
             </select>
 
             {selectedOrder && (
-              <div className="rounded-lg border border-border bg-muted/50 px-2.5 py-2 text-[11px] space-y-1">
+              <div className="rounded-lg border border-border bg-muted/50 px-2 py-1.5 text-[10px] space-y-0.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-semibold text-foreground truncate">
                     <span className="font-mono mr-1">#{selectedOrder.orderNumber}</span>
@@ -480,7 +564,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
             )}
 
             <div className="flex items-center gap-1.5">
-              <div className="flex-1 flex items-center rounded-xl border border-input bg-background pl-3 pr-1 h-11 focus-within:ring-2 focus-within:ring-ring transition-shadow">
+              <div className="flex-1 flex items-center rounded-lg border border-input bg-background pl-2.5 pr-0.5 h-9 focus-within:ring-2 focus-within:ring-ring transition-shadow">
                 <Input
                   ref={inputRef}
                   type="text"
@@ -488,7 +572,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
                   value={text}
                   onChange={(e) => setText(e.target.value)}
                   placeholder="დაწერეთ მესიჯი..."
-                  className="flex-1 h-9 border-0 bg-transparent px-0 text-sm shadow-none focus-visible:ring-0"
+                  className="flex-1 h-7 border-0 bg-transparent px-0 text-xs shadow-none focus-visible:ring-0"
                 />
                 <ChatEmojiPicker
                   open={emojiOpen}
@@ -501,14 +585,14 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
                 type="submit"
                 size="icon"
                 disabled={sending}
-                className="h-11 w-11 rounded-xl shrink-0"
+                className="h-9 w-9 rounded-lg shrink-0"
                 title={!text.trim() && !orderRef.trim() ? 'მოწონების გაგზავნა (👍)' : 'გაგზავნა'}
                 aria-label={!text.trim() && !orderRef.trim() ? 'მოწონების გაგზავნა' : 'გაგზავნა'}
               >
                 {!text.trim() && !orderRef.trim() ? (
-                  <ThumbsUp className="w-4 h-4" />
+                  <ThumbsUp className="w-3.5 h-3.5" />
                 ) : (
-                  <Send className="w-4 h-4" />
+                  <Send className="w-3.5 h-3.5" />
                 )}
               </Button>
             </div>
@@ -516,20 +600,22 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
         </Card>
       )}
 
-      <Button
-        type="button"
-        variant="outline"
-        onClick={onToggle}
-        className="ml-auto h-12 px-5 rounded-xl bg-card border-border shadow-lg font-bold text-sm gap-2 relative"
-      >
-        <MessageSquare className="w-4 h-4" />
-        <span>ჩათი</span>
-        {unreadCount > 0 && (
-          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-primary text-primary-foreground font-mono text-xs font-bold flex items-center justify-center">
-            {unreadCount}
-          </span>
-        )}
-      </Button>
+      {!isOpen && (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={onToggle}
+          className="ml-auto h-11 px-4 rounded-xl bg-card border-border shadow-lg font-bold text-xs gap-2 relative"
+        >
+          <MessageSquare className="w-4 h-4" />
+          <span>ჩათი</span>
+          {unreadCount > 0 && (
+            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-primary-foreground font-mono text-[10px] font-bold flex items-center justify-center">
+              {unreadCount}
+            </span>
+          )}
+        </Button>
+      )}
 
       {/* Admin: Delete Single Message For Everyone Confirm */}
       <AlertDialog

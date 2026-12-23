@@ -229,7 +229,11 @@ section:has(> [data-sonner-toaster]),
   backdrop-filter: blur(22px) saturate(185%) !important;
   -webkit-backdrop-filter: blur(22px) saturate(185%) !important;
   border: 1px solid rgba(255, 255, 255, 0.62) !important;
-  border-radius: 16px !important;
+  border-radius: 12px !important;
+  padding: 9px 12px !important;
+  gap: 8px !important;
+  font-size: 12px !important;
+  line-height: 1.35 !important;
   box-shadow:
     0 12px 32px -8px rgba(15, 23, 42, 0.16),
     0 0 0 1px rgba(15, 23, 42, 0.06),
@@ -249,6 +253,7 @@ section:has(> [data-sonner-toaster]),
 
 [data-sonner-toast] [data-description] {
   color: var(--muted-foreground) !important;
+  font-size: 11px !important;
 }
 
 @media print {

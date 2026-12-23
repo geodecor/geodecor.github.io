@@ -93,14 +93,40 @@ service cloud.firestore {
     // =========================================================================
     // Phase 4: Validation Blueprints (Anti-Update-Gap)
     // =========================================================================
+    function isValidRateLabel(val) {
+      return val is string && val.size() <= 40;
+    }
+
+    function isValidRateNumber(val) {
+      return val is number && val >= 0 && val <= 100;
+    }
+
     function isValidSettings(data) {
       return data.keys().hasAll(['workspaceId', 'theme', 'years', 'rate1', 'rate2', 'seeded', 'nextOrderSeq', 'updatedAt'])
-        && data.keys().hasOnly(['workspaceId', 'theme', 'years', 'rate1', 'rate2', 'seeded', 'nextOrderSeq', 'updatedAt'])
+        && data.keys().hasOnly([
+          'workspaceId', 'theme', 'years', 'rate1', 'rate2',
+          'rate1Label', 'rate2Label',
+          'rate3Enabled', 'rate3Label', 'rate3',
+          'rate4Enabled', 'rate4Label', 'rate4',
+          'rate5Enabled', 'rate5Label', 'rate5',
+          'seeded', 'nextOrderSeq', 'updatedAt'
+        ])
         && isValidWorkspaceId(data.workspaceId)
         && isValidTheme(data.theme)
         && data.years is list && data.years.size() >= 1 && data.years.size() <= 30 && isValidYearStr(data.years[0])
-        && data.rate1 is number && data.rate1 >= 0 && data.rate1 <= 100
-        && data.rate2 is number && data.rate2 >= 0 && data.rate2 <= 100
+        && isValidRateNumber(data.rate1)
+        && isValidRateNumber(data.rate2)
+        && (!('rate1Label' in data) || isValidRateLabel(data.rate1Label))
+        && (!('rate2Label' in data) || isValidRateLabel(data.rate2Label))
+        && (!('rate3Enabled' in data) || data.rate3Enabled is bool)
+        && (!('rate3Label' in data) || isValidRateLabel(data.rate3Label))
+        && (!('rate3' in data) || isValidRateNumber(data.rate3))
+        && (!('rate4Enabled' in data) || data.rate4Enabled is bool)
+        && (!('rate4Label' in data) || isValidRateLabel(data.rate4Label))
+        && (!('rate4' in data) || isValidRateNumber(data.rate4))
+        && (!('rate5Enabled' in data) || data.rate5Enabled is bool)
+        && (!('rate5Label' in data) || isValidRateLabel(data.rate5Label))
+        && (!('rate5' in data) || isValidRateNumber(data.rate5))
         && data.seeded is bool
         && data.nextOrderSeq is number && data.nextOrderSeq >= 1 && data.nextOrderSeq <= 10000000
         && data.updatedAt is timestamp;
@@ -366,8 +392,15 @@ service cloud.firestore {
         && incoming().workspaceId == existing().workspaceId
         && incoming().updatedAt == request.time
         && (
-          // Action: Admin updates any setting (theme, rates, years, seeded, nextOrderSeq)
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'years', 'rate1', 'rate2', 'seeded', 'nextOrderSeq', 'updatedAt'])) ||
+          // Action: Admin updates any setting (theme, rates, labels, extra rate slots, years, seeded, nextOrderSeq)
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'theme', 'years', 'rate1', 'rate2',
+            'rate1Label', 'rate2Label',
+            'rate3Enabled', 'rate3Label', 'rate3',
+            'rate4Enabled', 'rate4Label', 'rate4',
+            'rate5Enabled', 'rate5Label', 'rate5',
+            'seeded', 'nextOrderSeq', 'updatedAt'
+          ])) ||
           // Action: Operator or Accountant updates years or monotonically increments order sequence when creating orders
           ((isOperator() || isAccountant())
             && incoming().nextOrderSeq >= existing().nextOrderSeq

@@ -153,10 +153,31 @@ export async function exportYearOrdersToExcel(
   orders: OrderDoc[],
   rate1: number,
   rate2: number,
-  archiveTotals?: { monthCounts: number[]; monthCncTotals: number[]; archivedOrdersCount?: number } | null
+  archiveTotals?: { monthCounts: number[]; monthCncTotals: number[]; archivedOrdersCount?: number } | null,
+  rateConfigs?: Array<{ label: string; percent: number }>
 ): Promise<void> {
   const ExcelJSModule = await import('exceljs');
   const ExcelJS = ExcelJSModule.default ?? ExcelJSModule;
+  const activeRates =
+    Array.isArray(rateConfigs) && rateConfigs.length > 0
+      ? rateConfigs.slice(0, 5).map((r, i) => ({
+          label: (r.label || '').trim() || `განაკვეთი ${i + 1}`,
+          percent: Number(r.percent) || 0,
+        }))
+      : [
+          { label: 'განაკვეთი 1', percent: rate1 },
+          { label: 'განაკვეთი 2', percent: rate2 },
+        ];
+  const totalSummaryCols = 3 + activeRates.length + 1;
+  const colLetter = (idx1: number) => String.fromCharCode(64 + idx1);
+  const lastCol = colLetter(totalSummaryCols);
+  const RATE_ARGB_PALETTE = [
+    COLORS.infoText,
+    COLORS.orangeText,
+    'FF6D28D9',
+    'FFBE185D',
+    'FF0F766E',
+  ];
 
   const activeOrders = [...orders]
     .filter((o) => !o.deletedAt)
@@ -211,13 +232,12 @@ export async function exportYearOrdersToExcel(
     { width: 22 }, // A: Month
     { width: 17 }, // B: Completed count
     { width: 21 }, // C: CNC total
-    { width: 21 }, // D: Rate 1
-    { width: 21 }, // E: Rate 2
-    { width: 15 }, // F: Share %
+    ...activeRates.map(() => ({ width: 20 })),
+    { width: 14 }, // Share %
   ];
 
   // Title banner
-  wsSummary.mergeCells('A1:F1');
+  wsSummary.mergeCells(`A1:${lastCol}1`);
   const sumTitle = wsSummary.getCell('A1');
   sumTitle.value = `GEODECOR CNC  —  ${year} წლის შეჯამება`;
   sumTitle.font = { name: FONT_NAME, size: 17, bold: true, color: { argb: COLORS.white } };
@@ -225,11 +245,11 @@ export async function exportYearOrdersToExcel(
   sumTitle.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
   wsSummary.getRow(1).height = 38;
 
-  wsSummary.mergeCells('A2:F2');
+  wsSummary.mergeCells(`A2:${lastCol}2`);
   const sumSub = wsSummary.getCell('A2');
   sumSub.value =
     `ექსპორტის თარიღი: ${exportTimestamp}` +
-    `   ·   განაკვეთი 1: ${rate1}%   ·   განაკვეთი 2: ${rate2}%` +
+    activeRates.map((r) => `   ·   ${r.label}: ${r.percent}%`).join('') +
     (archivedPriorCount > 0 ? `   ·   წინასწარ არქივირებული: ${archivedPriorCount}` : '');
   sumSub.font = { name: FONT_NAME, size: 10, color: { argb: COLORS.textMuted } };
   sumSub.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.subHeaderBg } };
@@ -280,8 +300,8 @@ export async function exportYearOrdersToExcel(
       valColor: COLORS.successText,
     },
     {
-      rangeTitle: 'E4:F4',
-      rangeVal: 'E5:F5',
+      rangeTitle: `E4:${lastCol}4`,
+      rangeVal: `E5:${lastCol}5`,
       label: 'ყველა შეკვეთის სრული ჯამი',
       value: totalOrdersSum,
       numFmt: GEL_FMT,
@@ -335,8 +355,7 @@ export async function exportYearOrdersToExcel(
     'თვე',
     'შესრულებული',
     'CNC ჯამი (₾)',
-    `პროცენტი 1 (${rate1}%)`,
-    `პროცენტი 2 (${rate2}%)`,
+    ...activeRates.map((r) => `${r.label} (${r.percent}%)`),
     'წილი (%)',
   ];
   const headerRow = wsSummary.getRow(7);
@@ -347,7 +366,7 @@ export async function exportYearOrdersToExcel(
     c.font = { name: FONT_NAME, size: 10, bold: true, color: { argb: COLORS.white } };
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.headerBg } };
     c.alignment = {
-      horizontal: idx === 0 ? 'left' : idx === 1 || idx === 5 ? 'center' : 'right',
+      horizontal: idx === 0 ? 'left' : idx === 1 || idx === totalSummaryCols - 1 ? 'center' : 'right',
       vertical: 'middle',
       indent: idx === 0 ? 1 : 0,
     };
@@ -396,27 +415,19 @@ export async function exportYearOrdersToExcel(
       color: { argb: isMuted ? COLORS.textLight : COLORS.successText },
     };
 
-    const cR1 = row.getCell(4);
-    cR1.value = { formula: `ROUND(C${rowIdx}*${rate1}/100,2)` };
-    cR1.numFmt = GEL_FMT;
-    cR1.alignment = { horizontal: 'right', vertical: 'middle' };
-    cR1.font = {
-      name: FONT_NAME,
-      size: 11,
-      color: { argb: isMuted ? COLORS.textLight : COLORS.infoText },
-    };
+    activeRates.forEach((rate, rIdx) => {
+      const cRate = row.getCell(4 + rIdx);
+      cRate.value = { formula: `ROUND(C${rowIdx}*${rate.percent}/100,2)` };
+      cRate.numFmt = GEL_FMT;
+      cRate.alignment = { horizontal: 'right', vertical: 'middle' };
+      cRate.font = {
+        name: FONT_NAME,
+        size: 11,
+        color: { argb: isMuted ? COLORS.textLight : RATE_ARGB_PALETTE[rIdx % RATE_ARGB_PALETTE.length] },
+      };
+    });
 
-    const cR2 = row.getCell(5);
-    cR2.value = { formula: `ROUND(C${rowIdx}*${rate2}/100,2)` };
-    cR2.numFmt = GEL_FMT;
-    cR2.alignment = { horizontal: 'right', vertical: 'middle' };
-    cR2.font = {
-      name: FONT_NAME,
-      size: 11,
-      color: { argb: isMuted ? COLORS.textLight : COLORS.orangeText },
-    };
-
-    const cShare = row.getCell(6);
+    const cShare = row.getCell(totalSummaryCols);
     cShare.value = { formula: `IF($C$20>0,C${rowIdx}/$C$20,0)` };
     cShare.numFmt = '0.0%';
     cShare.alignment = { horizontal: 'center', vertical: 'middle' };
@@ -426,7 +437,7 @@ export async function exportYearOrdersToExcel(
       color: { argb: isMuted ? COLORS.textLight : COLORS.textMuted },
     };
 
-    for (let col = 1; col <= 6; col += 1) {
+    for (let col = 1; col <= totalSummaryCols; col += 1) {
       const cell = row.getCell(col);
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
       cell.border = THIN_BORDER;
@@ -440,8 +451,15 @@ export async function exportYearOrdersToExcel(
     { val: `სულ წლიური (${year})`, align: 'left', color: COLORS.textMain },
     { val: { formula: 'SUM(B8:B19)' }, fmt: '#,##0', align: 'center', color: COLORS.textMain },
     { val: { formula: 'SUM(C8:C19)' }, fmt: GEL_FMT, align: 'right', color: COLORS.successText },
-    { val: { formula: 'SUM(D8:D19)' }, fmt: GEL_FMT, align: 'right', color: COLORS.infoText },
-    { val: { formula: 'SUM(E8:E19)' }, fmt: GEL_FMT, align: 'right', color: COLORS.orangeText },
+    ...activeRates.map((_, rIdx) => {
+      const l = colLetter(4 + rIdx);
+      return {
+        val: { formula: `SUM(${l}8:${l}19)` },
+        fmt: GEL_FMT,
+        align: 'right' as const,
+        color: RATE_ARGB_PALETTE[rIdx % RATE_ARGB_PALETTE.length],
+      };
+    }),
     { val: { formula: 'IF(C20>0,1,0)' }, fmt: '0.0%', align: 'center', color: COLORS.textMain },
   ];
   totalDefs.forEach((def, idx) => {
@@ -490,14 +508,14 @@ export async function exportYearOrdersToExcel(
 
   if (crossYearCompletedOrders.length > 0) {
     wsSummary.getRow(26).height = 10;
-    wsSummary.mergeCells('A27:F27');
+    wsSummary.mergeCells(`A27:${lastCol}27`);
     const noteCell = wsSummary.getCell('A27');
     noteCell.value = `შენიშვნა: ამ ფაილში შედის ${crossYearCompletedOrders.length} შეკვეთა, რომელიც შეიქმნა ${year} წელს, მაგრამ დასრულდა სხვა წელს (მათი ჯამები გადადის შესრულების წლის შეჯამებაში).`;
     noteCell.font = { name: FONT_NAME, size: 9, italic: true, color: { argb: COLORS.warnText } };
     noteCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.warnBg } };
     noteCell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true, indent: 1 };
     wsSummary.getRow(27).height = 28;
-    for (let col = 1; col <= 6; col += 1) wsSummary.getRow(27).getCell(col).border = THIN_BORDER;
+    for (let col = 1; col <= totalSummaryCols; col += 1) wsSummary.getRow(27).getCell(col).border = THIN_BORDER;
   }
 
   // =========================================================================
