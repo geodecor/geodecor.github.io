@@ -91,9 +91,9 @@ export function mergeArchiveArrays(
 }
 
 function formatDateDisplay(iso?: string): string {
-  if (!iso || typeof iso !== 'string') return '—';
+  if (!iso || typeof iso !== 'string') return '';
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
-  if (!m) return iso.trim() || '—';
+  if (!m) return iso.trim();
   return `${m[3]}.${m[2]}.${m[1]}`;
 }
 
@@ -101,11 +101,6 @@ function formatTimestampNow(): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function formatCurrencyInline(n: number): string {
-  const val = Math.round((Number(n) || 0) * 100) / 100;
-  return val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 const COLORS = {
@@ -130,6 +125,10 @@ const COLORS = {
   infoBg: 'FFDBEAFE',
   infoText: 'FF1E40AF',
   orangeText: 'FFC2410C',
+  indigoBg: 'FFE0E7FF',
+  indigoText: 'FF3730A3',
+  orderDivider: 'FF94A3B8',
+  innerLine: 'FFE2E8F0',
 };
 
 const THIN_BORDER = {
@@ -502,7 +501,9 @@ export async function exportYearOrdersToExcel(
   }
 
   // =========================================================================
-  // SHEET 2: შეკვეთების რეესტრი (Clean, Filterable, Human-Readable Table)
+  // SHEET 2: შეკვეთების რეესტრი (Site-matching, Lossless Round-Trip Table)
+  // One row per board item; order-level fields sit on the first row of each
+  // order so Excel SUM formulas and re-import both stay 100% exact.
   // =========================================================================
   const wsOrders = wb.addWorksheet(`შეკვეთები ${year}`.slice(0, 31), {
     properties: { tabColor: { argb: COLORS.successText } },
@@ -518,26 +519,32 @@ export async function exportYearOrdersToExcel(
   });
 
   const orderColDefs = [
-    { header: '№', width: 9, align: 'center' as const },
-    { header: 'თარიღი', width: 13, align: 'center' as const },
+    { header: '№', width: 8, align: 'center' as const },
+    { header: 'წელი', width: 9, align: 'center' as const },
+    { header: 'მიღების თარიღი', width: 15, align: 'center' as const },
     { header: 'დამკვეთი', width: 24, align: 'left' as const },
     { header: 'ტელეფონი', width: 16, align: 'center' as const },
-    { header: 'ფილა / დეტალები', width: 40, align: 'left' as const },
-    { header: 'რაოდ.', width: 10, align: 'center' as const },
-    { header: 'CNC (₾)', width: 15, align: 'right' as const },
-    { header: 'სულ (₾)', width: 15, align: 'right' as const },
-    { header: 'სტატუსი', width: 19, align: 'center' as const },
-    { header: 'დადასტურება', width: 14, align: 'center' as const },
-    { header: 'შესრულება', width: 14, align: 'center' as const },
-    { header: 'ინვოისი', width: 10, align: 'center' as const },
-    { header: 'ს/კ', width: 14, align: 'center' as const },
     { header: 'ელ-ფოსტა', width: 23, align: 'left' as const },
-    { header: 'შენიშვნა', width: 28, align: 'left' as const },
+    { header: 'ფილა', width: 34, align: 'left' as const },
+    { header: 'რაოდენობა', width: 12, align: 'center' as const },
+    { header: 'ერთეულის ფასი (₾)', width: 16, align: 'right' as const },
+    { header: 'ინდივიდ.', width: 10, align: 'center' as const },
+    { header: 'CNC (₾)', width: 14, align: 'right' as const },
+    { header: 'სულ (₾)', width: 15, align: 'right' as const },
+    { header: 'ხელით ჯამი', width: 11, align: 'center' as const },
+    { header: 'ინვოისი', width: 10, align: 'center' as const },
+    { header: 'ს/კ', width: 15, align: 'center' as const },
+    { header: 'დადასტურებული', width: 14, align: 'center' as const },
+    { header: 'დადასტურების თარიღი', width: 16, align: 'center' as const },
+    { header: 'შესრულებული', width: 14, align: 'center' as const },
+    { header: 'შესრულების თარიღი', width: 16, align: 'center' as const },
+    { header: 'შენიშვნა', width: 30, align: 'left' as const },
   ];
+  const colCount = orderColDefs.length;
   wsOrders.columns = orderColDefs.map((d) => ({ width: d.width }));
 
   // Banner row 1
-  wsOrders.mergeCells('A1:O1');
+  wsOrders.mergeCells('A1:T1');
   const oTitle = wsOrders.getCell('A1');
   oTitle.value = `GEODECOR CNC  —  ${year} წლის შეკვეთების რეესტრი`;
   oTitle.font = { name: FONT_NAME, size: 16, bold: true, color: { argb: COLORS.white } };
@@ -546,9 +553,9 @@ export async function exportYearOrdersToExcel(
   wsOrders.getRow(1).height = 36;
 
   // Subtitle row 2
-  wsOrders.mergeCells('A2:O2');
+  wsOrders.mergeCells('A2:T2');
   const oSub = wsOrders.getCell('A2');
-  oSub.value = `სულ შეკვეთა: ${activeOrders.length}   ·   შესრულებული: ${completedCountLive}   ·   დადასტურებული: ${confirmedOnlyCount}   ·   დასადასტურებელი: ${pendingCount}   ·   ჩამოტვირთულია: ${exportTimestamp}`;
+  oSub.value = `სულ შეკვეთა: ${activeOrders.length}   ·   შესრულებული: ${completedCountLive}   ·   დადასტურებული: ${confirmedOnlyCount}   ·   დასადასტურებელი: ${pendingCount}   ·   ჩამოტვირთულია: ${exportTimestamp}   ·   (ფაილი მზადაა უკუ-იმპორტისთვის)`;
   oSub.font = { name: FONT_NAME, size: 10, color: { argb: COLORS.textMuted } };
   oSub.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.subHeaderBg } };
   oSub.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
@@ -558,152 +565,217 @@ export async function exportYearOrdersToExcel(
 
   // Header row 4
   const oHeader = wsOrders.getRow(4);
-  oHeader.height = 29;
+  oHeader.height = 32;
   orderColDefs.forEach((col, idx) => {
     const c = oHeader.getCell(idx + 1);
     c.value = col.header;
-    c.font = { name: FONT_NAME, size: 10, bold: true, color: { argb: COLORS.white } };
+    c.font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: COLORS.white } };
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.headerBg } };
     c.alignment = { horizontal: col.align, vertical: 'middle', wrapText: true };
-    c.border = THIN_BORDER;
+    c.border = {
+      top: { style: 'thin', color: { argb: COLORS.brandDark } },
+      left: { style: 'thin', color: { argb: COLORS.borderDark } },
+      bottom: { style: 'medium', color: { argb: COLORS.brandAccent } },
+      right: { style: 'thin', color: { argb: COLORS.borderDark } },
+    };
   });
 
   if (activeOrders.length === 0) {
-    wsOrders.mergeCells('A5:O5');
+    wsOrders.mergeCells('A5:T5');
     const emptyCell = wsOrders.getCell('A5');
     emptyCell.value = `${year} წელს აქტიური შეკვეთები არ არის`;
     emptyCell.font = { name: FONT_NAME, size: 11, italic: true, color: { argb: COLORS.textMuted } };
     emptyCell.alignment = { horizontal: 'center', vertical: 'middle' };
     wsOrders.getRow(5).height = 30;
-    for (let col = 1; col <= 15; col += 1) wsOrders.getRow(5).getCell(col).border = THIN_BORDER;
+    for (let col = 1; col <= colCount; col += 1) wsOrders.getRow(5).getCell(col).border = THIN_BORDER;
   } else {
-    activeOrders.forEach((o, i) => {
-      const rIdx = 5 + i;
-      const row = wsOrders.getRow(rIdx);
-      const isZebra = i % 2 === 1;
+    let curRowIdx = 5;
+
+    activeOrders.forEach((o, orderIdx) => {
+      const isZebra = orderIdx % 2 === 1;
       const rowBg = isZebra ? COLORS.zebraBg : COLORS.white;
+      const itemsList =
+        o.items && o.items.length > 0
+          ? o.items
+          : [{ name: 'CNC სამუშაო', qty: 0, unitPrice: 0, isCustom: true }];
 
-      const itemsList = o.items || [];
-      const itemsText = itemsList
-        .map((it) => {
-          const priceTxt = Number(it.unitPrice) > 0 ? ` — ${formatCurrencyInline(Number(it.unitPrice))} ₾` : '';
-          return `• ${it.name} × ${it.qty}${priceTxt}`;
-        })
-        .join('\n');
-      const totalQty =
-        Math.round(itemsList.reduce((acc, it) => acc + (Number(it.qty) || 0), 0) * 100) / 100;
+      itemsList.forEach((it, itemIdx) => {
+        const isFirst = itemIdx === 0;
+        const isLast = itemIdx === itemsList.length - 1;
+        const row = wsOrders.getRow(curRowIdx);
+        curRowIdx += 1;
 
-      const statusLabel = o.completed
-        ? 'შესრულებული'
-        : o.confirmed
-          ? 'დადასტურებული'
-          : 'დასადასტურებელი';
-      const statusBg = o.completed
-        ? COLORS.successBg
-        : o.confirmed
-          ? COLORS.warnBg
-          : COLORS.pendingBg;
-      const statusFg = o.completed
-        ? COLORS.successText
-        : o.confirmed
-          ? COLORS.warnText
-          : COLORS.pendingText;
+        const safeItemQty = Number(it.qty) || 0;
+        const safeUnitPrice = Number(it.unitPrice) || 0;
+        const isCustomItem = Boolean(it.isCustom);
 
-      const values: Array<string | number> = [
-        o.orderNumber,
-        formatDateDisplay(o.createdDate),
-        o.clientName || '—',
-        o.phone || '—',
-        itemsText || '—',
-        totalQty,
-        Number(o.cncCost) || 0,
-        Number(o.totalCost) || 0,
-        statusLabel,
-        formatDateDisplay(o.confirmedDate),
-        formatDateDisplay(o.completedDate),
-        o.needsInvoice ? 'დიახ' : '—',
-        o.taxId || '—',
-        o.email || '—',
-        o.note || '',
-      ];
+        const values: Array<string | number> = isFirst
+          ? [
+              o.orderNumber,
+              o.year || year,
+              formatDateDisplay(o.createdDate),
+              o.clientName || '',
+              o.phone || '',
+              o.email || '',
+              it.name || '',
+              safeItemQty,
+              safeUnitPrice,
+              isCustomItem ? 'დიახ' : '',
+              Number(o.cncCost) || 0,
+              Number(o.totalCost) || 0,
+              o.manualTotal ? 'დიახ' : '',
+              o.needsInvoice ? 'დიახ' : '',
+              o.taxId || '',
+              o.confirmed ? 'დიახ' : '',
+              o.confirmed ? formatDateDisplay(o.confirmedDate) : '',
+              o.completed ? 'დიახ' : '',
+              o.completed ? formatDateDisplay(o.completedDate) : '',
+              o.note || '',
+            ]
+          : [
+              '',
+              '',
+              '',
+              '',
+              '',
+              '',
+              it.name || '',
+              safeItemQty,
+              safeUnitPrice,
+              isCustomItem ? 'დიახ' : '',
+              '',
+              '',
+              '',
+              '',
+              '',
+              '',
+              '',
+              '',
+              '',
+              '',
+            ];
 
-      values.forEach((v, idx) => {
-        const c = row.getCell(idx + 1);
-        c.value = v;
-        c.alignment = {
-          horizontal: orderColDefs[idx].align,
-          vertical: 'middle',
-          wrapText: idx === 2 || idx === 4 || idx === 13 || idx === 14,
+        const cellBorder = {
+          top: {
+            style: 'thin' as const,
+            color: { argb: isFirst ? COLORS.border : COLORS.innerLine },
+          },
+          left: { style: 'thin' as const, color: { argb: COLORS.innerLine } },
+          bottom: {
+            style: isLast ? ('thin' as const) : ('hair' as const),
+            color: { argb: isLast ? COLORS.orderDivider : COLORS.innerLine },
+          },
+          right: { style: 'thin' as const, color: { argb: COLORS.innerLine } },
         };
-        c.fill = {
-          type: 'pattern',
-          pattern: 'solid',
-          fgColor: { argb: idx === 8 ? statusBg : rowBg },
-        };
-        c.border = THIN_BORDER;
 
-        let fontColor = COLORS.textMain;
-        let isBold = false;
-        if (idx === 0) isBold = true;
-        if (idx === 2) isBold = true;
-        if (idx === 6) {
-          fontColor = COLORS.successText;
-          isBold = true;
-          c.numFmt = GEL_FMT;
-        }
-        if (idx === 7) {
-          isBold = true;
-          c.numFmt = GEL_FMT;
-        }
-        if (idx === 5) c.numFmt = '#,##0.##';
-        if (idx === 8) {
-          fontColor = statusFg;
-          isBold = true;
-        }
-        if ((idx === 1 || idx === 3 || idx === 9 || idx === 10 || idx === 11 || idx === 12 || idx === 13) && v === '—') {
-          fontColor = COLORS.textLight;
-        }
-        if (idx === 11 && v === 'დიახ') {
-          fontColor = COLORS.infoText;
-          isBold = true;
-        }
-        c.font = { name: FONT_NAME, size: idx === 4 ? 9.5 : 10, bold: isBold, color: { argb: fontColor } };
+        values.forEach((v, idx) => {
+          const c = row.getCell(idx + 1);
+          c.value = v;
+          c.alignment = {
+            horizontal: orderColDefs[idx].align,
+            vertical: 'middle',
+            wrapText: idx === 3 || idx === 5 || idx === 6 || idx === 19,
+          };
+
+          let fillArgb = rowBg;
+          let fontColor = COLORS.textMain;
+          let isBold = false;
+
+          if (idx === 0 && isFirst) isBold = true;
+          if (idx === 1 && isFirst) fontColor = COLORS.textMuted;
+          if (idx === 3 && isFirst) isBold = true;
+          if (idx === 6 && !isFirst) fontColor = COLORS.textMuted;
+          if (idx === 7) c.numFmt = '#,##0.##';
+          if (idx === 8) c.numFmt = GEL_FMT;
+          if (idx === 9 && v === 'დიახ') {
+            fillArgb = COLORS.pendingBg;
+            fontColor = COLORS.textMuted;
+            isBold = true;
+          }
+          if (idx === 10 && isFirst) {
+            fontColor = COLORS.successText;
+            isBold = true;
+            c.numFmt = GEL_FMT;
+          }
+          if (idx === 11 && isFirst) {
+            isBold = true;
+            c.numFmt = GEL_FMT;
+          }
+          if (idx === 12 && v === 'დიახ') {
+            fillArgb = COLORS.indigoBg;
+            fontColor = COLORS.indigoText;
+            isBold = true;
+          }
+          if (idx === 13 && v === 'დიახ') {
+            fillArgb = COLORS.infoBg;
+            fontColor = COLORS.infoText;
+            isBold = true;
+          }
+          if (idx === 15 && v === 'დიახ') {
+            fillArgb = COLORS.warnBg;
+            fontColor = COLORS.warnText;
+            isBold = true;
+          }
+          if (idx === 17 && v === 'დიახ') {
+            fillArgb = COLORS.successBg;
+            fontColor = COLORS.successText;
+            isBold = true;
+          }
+          if (idx === 19 && isFirst) {
+            fontColor = COLORS.textMuted;
+          }
+
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fillArgb } };
+          c.border = cellBorder;
+          c.font = {
+            name: FONT_NAME,
+            size: idx === 6 || idx === 19 ? 9.5 : 10,
+            bold: isBold,
+            color: { argb: fontColor },
+          };
+        });
+
+        const boardLines = it.name ? Math.ceil(it.name.length / 30) : 1;
+        const noteLines = isFirst && o.note ? Math.ceil(o.note.length / 26) : 1;
+        const clientLines = isFirst && o.clientName ? Math.ceil(o.clientName.length / 22) : 1;
+        const maxLines = Math.max(1, boardLines, noteLines, clientLines);
+        row.height = Math.max(22, Math.min(96, maxLines * 15 + 7));
       });
-
-      const noteLines = o.note ? Math.ceil(o.note.length / 26) : 1;
-      const clientLines = o.clientName ? Math.ceil(o.clientName.length / 22) : 1;
-      const maxLines = Math.max(1, itemsList.length, noteLines, clientLines);
-      row.height = Math.max(23, Math.min(120, maxLines * 16 + 8));
     });
 
     // Totals footer row
-    const lastDataRow = 4 + activeOrders.length;
+    const lastDataRow = curRowIdx - 1;
     const footerRow = wsOrders.getRow(lastDataRow + 1);
     footerRow.height = 28;
-    for (let col = 1; col <= 15; col += 1) {
+    for (let col = 1; col <= colCount; col += 1) {
       const c = footerRow.getCell(col);
       c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.totalsBg } };
       c.border = TOTALS_BORDER;
       c.font = { name: FONT_NAME, size: 10.5, bold: true, color: { argb: COLORS.textMain } };
       c.alignment = { horizontal: orderColDefs[col - 1].align, vertical: 'middle' };
     }
-    footerRow.getCell(1).value = { formula: `COUNTA(A5:A${lastDataRow})` };
+    footerRow.getCell(1).value = { formula: `COUNTA(D5:D${lastDataRow})` };
     footerRow.getCell(1).numFmt = '#,##0';
-    wsOrders.mergeCells(`B${lastDataRow + 1}:E${lastDataRow + 1}`);
+    wsOrders.mergeCells(`B${lastDataRow + 1}:F${lastDataRow + 1}`);
     footerRow.getCell(2).value = `სულ ${year} წელი (${activeOrders.length} შეკვეთა)`;
     footerRow.getCell(2).alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
-    footerRow.getCell(6).value = { formula: `SUM(F5:F${lastDataRow})` };
-    footerRow.getCell(6).numFmt = '#,##0.##';
-    footerRow.getCell(7).value = { formula: `SUM(G5:G${lastDataRow})` };
-    footerRow.getCell(7).numFmt = GEL_FMT;
-    footerRow.getCell(7).font = { name: FONT_NAME, size: 10.5, bold: true, color: { argb: COLORS.successText } };
     footerRow.getCell(8).value = { formula: `SUM(H5:H${lastDataRow})` };
-    footerRow.getCell(8).numFmt = GEL_FMT;
+    footerRow.getCell(8).numFmt = '#,##0.##';
+    footerRow.getCell(11).value = { formula: `SUM(K5:K${lastDataRow})` };
+    footerRow.getCell(11).numFmt = GEL_FMT;
+    footerRow.getCell(11).font = {
+      name: FONT_NAME,
+      size: 10.5,
+      bold: true,
+      color: { argb: COLORS.successText },
+    };
+    footerRow.getCell(12).value = { formula: `SUM(L5:L${lastDataRow})` };
+    footerRow.getCell(12).numFmt = GEL_FMT;
 
     // Auto-filter on headers through last data row
     wsOrders.autoFilter = {
       from: { row: 4, column: 1 },
-      to: { row: lastDataRow, column: 15 },
+      to: { row: lastDataRow, column: colCount },
     };
   }
 

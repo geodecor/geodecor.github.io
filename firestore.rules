@@ -537,10 +537,7 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(orderId)
         && existing().workspaceId == 'geodecor'
-        && (
-          isAdmin() ||
-          (isAnyStaff() && 'deletedAt' in existing() && request.time >= existing().deletedAt + duration.value(29, 'd'))
-        );
+        && isAdmin();
     }
 
     // 6. Board Price Catalog (/catalog/{catalogId}) — Readable by all staff for OrderModal; editable by Admin only
@@ -683,7 +680,7 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/orders/$(orderId));
       allow delete: if isSignedIn()
         && isValidId(orderId)
-        && isAnyStaff()
+        && isAdmin()
         && (resource == null || resource.data.workspaceId == 'geodecor');
     }
 

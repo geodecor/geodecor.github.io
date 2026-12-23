@@ -235,14 +235,14 @@ export const ROLE_META: Record<
     avatar: 'ო',
     description: 'შეკვეთები და მარაგი',
     allowedTabs: ['orders', 'inventory'],
-    defaultOrderFilter: 'awaiting_cut',
+    defaultOrderFilter: 'all',
   },
   accountant: {
     label: 'ბუღალტერი',
     avatar: 'ბ',
     description: 'მხოლოდ შეკვეთები',
     allowedTabs: ['orders'],
-    defaultOrderFilter: 'unconfirmed',
+    defaultOrderFilter: 'all',
   },
 };
 

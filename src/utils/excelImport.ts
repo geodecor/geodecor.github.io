@@ -216,6 +216,7 @@ export async function parseInventoryExcelFile(file: File): Promise<ParsedInvento
 }
 
 export interface ParsedOrderRow {
+  orderNumber?: number;
   year: string;
   clientName: string;
   phone: string;
@@ -224,9 +225,12 @@ export interface ParsedOrderRow {
     name: string;
     qty: number;
     rowTotal: number;
+    unitPrice?: number;
+    isCustom?: boolean;
   }>;
   cncCost: number;
   totalCost: number;
+  manualTotal?: boolean;
   createdDate: string;
   confirmed: boolean;
   confirmedDate: string;
@@ -328,10 +332,36 @@ function parseMoneyCell(val: unknown): number {
   if (typeof val === 'number') {
     return Number.isFinite(val) ? Math.max(0, Number(val.toFixed(2))) : 0;
   }
-  const cleaned = String(val ?? '')
-    .replace(/[₾,\s]/g, '')
+  let cleaned = String(val ?? '')
+    .replace(/[₾\u00a0\s]/g, '')
     .trim();
   if (!cleaned) return 0;
+
+  const lastComma = cleaned.lastIndexOf(',');
+  const lastDot = cleaned.lastIndexOf('.');
+
+  if (lastComma !== -1 && lastDot !== -1) {
+    // Whichever separator appears last is the decimal separator
+    if (lastComma > lastDot) {
+      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      cleaned = cleaned.replace(/,/g, '');
+    }
+  } else if (lastComma !== -1) {
+    const parts = cleaned.split(',');
+    const decPart = parts[parts.length - 1];
+    if (parts.length === 2 && decPart.length >= 1 && decPart.length <= 2) {
+      cleaned = `${parts[0]}.${decPart}`;
+    } else {
+      cleaned = cleaned.replace(/,/g, '');
+    }
+  } else if (lastDot !== -1) {
+    const parts = cleaned.split('.');
+    if (parts.length > 2) {
+      cleaned = cleaned.replace(/\./g, '');
+    }
+  }
+
   const n = Number(cleaned);
   return Number.isFinite(n) ? Math.max(0, Number(n.toFixed(2))) : 0;
 }
@@ -349,18 +379,23 @@ function parseDecimalQty(val: unknown): number {
   return Number.isFinite(n) ? clampNum(Number(n.toFixed(2)), 0, 10000) : 0;
 }
 
+function cleanPlaceholder(val: unknown): string {
+  const s = String(val ?? '').trim();
+  if (!s || s === '—' || s === '–' || s === '-') return '';
+  return s;
+}
+
 function parseBoolCheck(val: unknown): boolean {
   if (typeof val === 'boolean') return val;
   if (typeof val === 'number') return val === 1;
-  const s = String(val ?? '')
-    .trim()
-    .toLowerCase();
+  const s = cleanPlaceholder(val).toLowerCase();
   if (!s) return false;
   return (
     s === 'true' ||
     s === '1' ||
     s === 'yes' ||
     s === 'კი' ||
+    s === 'დიახ' ||
     s === '☑' ||
     s === '✓' ||
     s === '✔' ||
@@ -368,17 +403,39 @@ function parseBoolCheck(val: unknown): boolean {
   );
 }
 
+function toValidIsoDate(year: number, month: number, day: number): string {
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return '';
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return '';
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 function parseIsoDateCell(val: unknown): string {
   const s = String(val ?? '').trim();
   if (!s) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) {
+    return toValidIsoDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  }
   const dmy = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
   if (dmy) {
-    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const first = Number(dmy[1]);
+    const second = Number(dmy[2]);
+    const year = Number(dmy[3]);
+    // Prefer DD.MM.YYYY (Georgian/European); fallback to MM/DD/YYYY if second part > 12
+    return toValidIsoDate(year, second, first) || toValidIsoDate(year, first, second);
   }
   const ymd = s.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})/);
   if (ymd) {
-    return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+    return toValidIsoDate(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]));
   }
   return '';
 }
@@ -392,6 +449,8 @@ export async function parseOrdersExcelFile(
   const results: ParsedOrderRow[] = [];
 
   for (const sheetName of workbook.SheetNames) {
+    // Skip executive summary sheet so KPI/monthly rows are never parsed as orders
+    if (normalizeHeader(sheetName).startsWith('შეჯამება')) continue;
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
     const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
@@ -401,13 +460,18 @@ export async function parseOrdersExcelFile(
     });
 
     let headerIdx = -1;
+    let orderNumCol = -1;
+    let yearCol = -1;
     let clientCol = -1;
     let phoneCol = -1;
     let emailCol = -1;
     let boardCol = -1;
     let qtyCol = -1;
+    let unitPriceCol = -1;
+    let isCustomCol = -1;
     let cncCol = -1;
     let totalCol = -1;
+    let manualTotalCol = -1;
     let createdDateCol = -1;
     let invoiceCol = -1;
     let taxIdCol = -1;
@@ -428,13 +492,41 @@ export async function parseOrdersExcelFile(
       );
       if (foundClient !== -1) {
         headerIdx = r;
+        orderNumCol = headers.findIndex(
+          (h) => h === '№' || h === '#' || h === 'ordernumber' || h.includes('შეკვეთის №')
+        );
+        yearCol = headers.findIndex((h) => h === 'წელი' || h === 'year');
         clientCol = foundClient;
         phoneCol = headers.findIndex((h) => h.includes('ტელ') || h.includes('phone'));
-        emailCol = headers.findIndex((h) => h.includes('მეილ') || h.includes('ფოსტ') || h.includes('email'));
-        boardCol = headers.findIndex((h) => h.includes('ფილა') || h.includes('მასალ') || h.includes('board'));
-        qtyCol = headers.findIndex((h) => h.includes('რაოდენ') || h === 'qty');
+        emailCol = headers.findIndex(
+          (h) => h.includes('მეილ') || h.includes('ფოსტ') || h.includes('email')
+        );
+        boardCol = headers.findIndex(
+          (h) => h.includes('ფილა') || h.includes('მასალ') || h.includes('board')
+        );
+        qtyCol = headers.findIndex(
+          (h) => h.includes('რაოდენ') || h.startsWith('რაოდ') || h === 'qty' || h === 'quantity'
+        );
+        unitPriceCol = headers.findIndex(
+          (h) =>
+            h.includes('ერთეულის ფას') ||
+            h.includes('ერთ. ფას') ||
+            h === 'unitprice' ||
+            h === 'ფასი'
+        );
+        isCustomCol = headers.findIndex(
+          (h) => h.includes('ინდივიდ') || h === 'iscustom' || h === 'custom'
+        );
         cncCol = headers.findIndex((h) => h === 'cnc' || h.startsWith('cnc '));
-        totalCol = headers.findIndex((h) => h.includes('სულ') || h.includes('ჯამ') || h.includes('total'));
+        totalCol = headers.findIndex(
+          (h) =>
+            (h.includes('სულ') || h.includes('ჯამ') || h.includes('total')) &&
+            !h.includes('ხელით') &&
+            !h.includes('manual')
+        );
+        manualTotalCol = headers.findIndex(
+          (h) => h.includes('ხელით ჯამ') || h === 'manualtotal' || h === 'manual'
+        );
         createdDateCol = headers.findIndex(
           (h) =>
             h.includes('მიღების თარ') ||
@@ -451,9 +543,13 @@ export async function parseOrdersExcelFile(
             h === 'tax id'
         );
         confCol = headers.findIndex((h) => h === 'დადასტურებული' || h === 'confirmed');
-        confDateCol = headers.findIndex((h) => h.includes('დადასტურების თარ'));
+        confDateCol = headers.findIndex(
+          (h) => h.includes('დადასტურების თარ') || h === 'confirmeddate'
+        );
         compCol = headers.findIndex((h) => h === 'შესრულებული' || h === 'completed');
-        compDateCol = headers.findIndex((h) => h.includes('შესრულების თარ'));
+        compDateCol = headers.findIndex(
+          (h) => h.includes('შესრულების თარ') || h === 'completeddate'
+        );
         noteCol = headers.findIndex((h) => h.includes('შენიშვ') || h === 'note');
         break;
       }
@@ -465,11 +561,26 @@ export async function parseOrdersExcelFile(
 
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const row = rows[r] || [];
-      const clientRaw = clampStr(String(row[clientCol] ?? ''), 150);
-      const boardRaw = boardCol !== -1 ? clampStr(String(row[boardCol] ?? ''), 200) : '';
+      const rowJoined = row.map((v) => String(v ?? '').trim()).join(' ');
+      // Skip Excel totals footer row (merged B:F: "სულ 2026 წელი (N შეკვეთა)")
+      const clientRaw = clampStr(cleanPlaceholder(row[clientCol]), 150);
+      const boardRaw = boardCol !== -1 ? clampStr(cleanPlaceholder(row[boardCol]), 200) : '';
       const qtyVal = qtyCol !== -1 ? parseDecimalQty(row[qtyCol]) : 0;
+      const hasExplicitUnitPrice =
+        unitPriceCol !== -1 && cleanPlaceholder(row[unitPriceCol]) !== '';
+      const unitPriceVal = hasExplicitUnitPrice ? parseMoneyCell(row[unitPriceCol]) : undefined;
+      const hasExplicitIsCustom =
+        isCustomCol !== -1 && String(row[isCustomCol] ?? '') !== undefined;
+      const isCustomVal =
+        isCustomCol !== -1 ? parseBoolCheck(row[isCustomCol]) : undefined;
       const cncVal = cncCol !== -1 ? parseMoneyCell(row[cncCol]) : 0;
       const totalVal = totalCol !== -1 ? parseMoneyCell(row[totalCol]) : 0;
+
+      const isFooterRow =
+        !boardRaw &&
+        (/^სულ\s+\d{4}\s+წელი/i.test(rowJoined.replace(/^\d[\d,.\s]*\s+/, '')) ||
+          /^სულ\s+\d{4}\s+წელი/i.test(clientRaw));
+      if (isFooterRow) continue;
 
       const hasAnyData =
         clientRaw || boardRaw || qtyVal > 0 || cncVal > 0 || totalVal > 0;
@@ -477,20 +588,30 @@ export async function parseOrdersExcelFile(
 
       if (clientRaw) {
         if (current) results.push(current);
+
+        const rawOrderNum =
+          orderNumCol !== -1 ? Number(cleanPlaceholder(row[orderNumCol]).replace(/[,\s]/g, '')) : NaN;
+        const orderNumber =
+          Number.isFinite(rawOrderNum) && rawOrderNum >= 1 ? Math.round(rawOrderNum) : undefined;
+        const rawYear = yearCol !== -1 ? cleanPlaceholder(row[yearCol]) : '';
         const explicitCreatedDate =
-          createdDateCol !== -1 ? parseIsoDateCell(row[createdDateCol]) : '';
-        const confDate = confDateCol !== -1 ? parseIsoDateCell(row[confDateCol]) : '';
-        const compDate = compDateCol !== -1 ? parseIsoDateCell(row[compDateCol]) : '';
+          createdDateCol !== -1 ? parseIsoDateCell(cleanPlaceholder(row[createdDateCol])) : '';
+        const confDate =
+          confDateCol !== -1 ? parseIsoDateCell(cleanPlaceholder(row[confDateCol])) : '';
+        const compDate =
+          compDateCol !== -1 ? parseIsoDateCell(cleanPlaceholder(row[compDateCol])) : '';
         const confFlag =
           confCol !== -1 ? parseBoolCheck(row[confCol]) || Boolean(confDate) : Boolean(confDate);
         const compFlag =
           compCol !== -1 ? parseBoolCheck(row[compCol]) || Boolean(compDate) : Boolean(compDate);
-        const phoneRaw = phoneCol !== -1 ? clampStr(String(row[phoneCol] ?? ''), 60) : '';
-        const emailCell = emailCol !== -1 ? clampStr(String(row[emailCol] ?? ''), 150) : '';
+        const phoneRaw = phoneCol !== -1 ? clampStr(cleanPlaceholder(row[phoneCol]), 60) : '';
+        const emailCell = emailCol !== -1 ? clampStr(cleanPlaceholder(row[emailCol]), 150) : '';
         const looksLikeEmail = emailCell.includes('@');
-        const taxIdRaw = taxIdCol !== -1 ? clampStr(String(row[taxIdCol] ?? ''), 40) : '';
+        const taxIdRaw = taxIdCol !== -1 ? clampStr(cleanPlaceholder(row[taxIdCol]), 40) : '';
         const invoiceFlag =
-          (invoiceCol !== -1 ? parseBoolCheck(row[invoiceCol]) : false) || Boolean(taxIdRaw);
+          invoiceCol !== -1 ? parseBoolCheck(row[invoiceCol]) : Boolean(taxIdRaw);
+        const manualTotalVal =
+          manualTotalCol !== -1 ? parseBoolCheck(row[manualTotalCol]) : undefined;
         const noteCell = noteCol !== -1 ? clampStr(String(row[noteCol] ?? ''), 1000) : '';
         const mergedNote = [noteCell, !looksLikeEmail && emailCell ? emailCell : '']
           .filter(Boolean)
@@ -500,9 +621,15 @@ export async function parseOrdersExcelFile(
         const createdDate =
           explicitCreatedDate || confDate || compDate || getTodayIso();
         const yearMatch = createdDate.match(/^(\d{4})-/);
+        const resolvedYear = /^\d{4}$/.test(rawYear)
+          ? rawYear
+          : yearMatch
+            ? yearMatch[1]
+            : fallbackYear;
 
         current = {
-          year: yearMatch ? yearMatch[1] : fallbackYear,
+          orderNumber,
+          year: resolvedYear,
           clientName: clientRaw,
           phone: phoneRaw,
           email: looksLikeEmail ? emailCell : '',
@@ -510,26 +637,42 @@ export async function parseOrdersExcelFile(
             {
               name: boardRaw || 'CNC სამუშაო',
               qty: qtyVal,
-              rowTotal: totalVal,
+              rowTotal:
+                unitPriceVal !== undefined
+                  ? Number((qtyVal * unitPriceVal).toFixed(2))
+                  : totalVal,
+              ...(unitPriceVal !== undefined ? { unitPrice: unitPriceVal } : {}),
+              ...(hasExplicitIsCustom ? { isCustom: isCustomVal } : {}),
             },
           ],
           cncCost: cncVal,
           totalCost: totalVal,
+          ...(manualTotalVal !== undefined ? { manualTotal: manualTotalVal } : {}),
           createdDate,
           confirmed: confFlag,
           confirmedDate: confFlag ? confDate || createdDate : '',
           completed: compFlag,
           completedDate: compFlag ? compDate || createdDate : '',
           needsInvoice: invoiceFlag,
-          taxId: invoiceFlag ? taxIdRaw : '',
+          taxId: taxIdRaw,
           note: mergedNote,
         };
-      } else if (current && (boardRaw || qtyVal > 0 || totalVal > 0) && current.items.length < 30) {
-        // Continuation row for multi-board order (like შპს კავე or ბექაური არტ)
+      } else if (
+        current &&
+        (boardRaw || qtyVal > 0 || totalVal > 0 || unitPriceVal !== undefined) &&
+        current.items.length < 30
+      ) {
+        // Continuation row for multi-board order (exact item name, qty, unit price & custom flag)
+        const itemRowTotal =
+          unitPriceVal !== undefined
+            ? Number((qtyVal * unitPriceVal).toFixed(2))
+            : totalVal;
         current.items.push({
           name: boardRaw || 'CNC სამუშაო',
           qty: qtyVal,
-          rowTotal: totalVal,
+          rowTotal: itemRowTotal,
+          ...(unitPriceVal !== undefined ? { unitPrice: unitPriceVal } : {}),
+          ...(hasExplicitIsCustom ? { isCustom: isCustomVal } : {}),
         });
         current.cncCost = Number((current.cncCost + cncVal).toFixed(2));
         current.totalCost = Number((current.totalCost + totalVal).toFixed(2));

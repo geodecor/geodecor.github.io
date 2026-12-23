@@ -37,6 +37,7 @@ import {
   LogOut,
   Mail,
   Palette,
+  Pencil,
   Plus,
   RefreshCw,
   Shield,
@@ -271,6 +272,9 @@ export default function App() {
   const [editingOrder, setEditingOrder] = useState<OrderDoc | null>(null);
   const [addYearModalOpen, setAddYearModalOpen] = useState(false);
   const [newYearInput, setNewYearInput] = useState('2029');
+  const [profileNameModalOpen, setProfileNameModalOpen] = useState(false);
+  const [profileNameInput, setProfileNameInput] = useState('');
+  const [savingProfileName, setSavingProfileName] = useState(false);
 
   const [notifDropdownOpen, setNotifDropdownOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
@@ -1252,9 +1256,15 @@ export default function App() {
     };
   }, [trashModalOpen, isRealAdmin, accessState, uid]);
 
-  // 4c. Auto-purge trashed orders older than 30 days permanently
+  // 4c. Auto-purge trashed orders older than 30 days permanently (Admin only)
   useEffect(() => {
-    if (!authReady || !uid || !firebaseUser?.emailVerified || accessState !== 'granted') {
+    if (
+      !authReady ||
+      !uid ||
+      !firebaseUser?.emailVerified ||
+      accessState !== 'granted' ||
+      !isRealAdmin
+    ) {
       return;
     }
     const now = Date.now();
@@ -1286,7 +1296,7 @@ export default function App() {
         console.error('Expired trash cleanup error:', err);
       }
     })();
-  }, [orders, authReady, uid, firebaseUser?.emailVerified, accessState]);
+  }, [orders, authReady, uid, firebaseUser?.emailVerified, accessState, isRealAdmin]);
 
   // 4d. Auto-move Spam orders older than 3 months (90 days without update) into Trash
   useEffect(() => {
@@ -2076,7 +2086,9 @@ export default function App() {
       return;
     }
 
-    await deleteDoc(doc(db, 'trashAudit', order.id)).catch(() => {});
+    if (isRealAdmin) {
+      await deleteDoc(doc(db, 'trashAudit', order.id)).catch(() => {});
+    }
     await logActivity(
       `ნაგვიდან აღადგინა შეკვეთა #${order.orderNumber} (${order.clientName})`,
       order.orderNumber
@@ -2676,10 +2688,41 @@ export default function App() {
         displayName: cleanName,
         updatedAt: serverTimestamp(),
       });
+      if (member.uid === uid) {
+        setMemberProfile((prev) => (prev ? { ...prev, displayName: cleanName } : prev));
+      }
       showToast(`სახელი განახლდა: ${cleanName}`, 'success');
     } catch (err) {
       reportActionError(err, OperationType.UPDATE, `members/${member.uid}`, 'სახელის შეცვლა ვერ მოხერხდა');
       throw err;
+    }
+  };
+
+  const handleSaveOwnDisplayName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!uid || !memberProfile || savingProfileName) return;
+    const cleanName = clampStr(profileNameInput, 100);
+    if (!cleanName) {
+      toast.error('გთხოვთ მიუთითოთ სახელი და გვარი.');
+      return;
+    }
+    if (cleanName === memberProfile.displayName) {
+      setProfileNameModalOpen(false);
+      return;
+    }
+    setSavingProfileName(true);
+    try {
+      await updateDoc(doc(db, 'members', uid), {
+        displayName: cleanName,
+        updatedAt: serverTimestamp(),
+      });
+      setMemberProfile((prev) => (prev ? { ...prev, displayName: cleanName } : prev));
+      setProfileNameModalOpen(false);
+      showToast(`სახელი განახლდა: ${cleanName}`, 'success');
+    } catch (err) {
+      reportActionError(err, OperationType.UPDATE, `members/${uid}`, 'სახელის შეცვლა ვერ მოხერხდა');
+    } finally {
+      setSavingProfileName(false);
     }
   };
 
@@ -3430,14 +3473,33 @@ export default function App() {
       );
 
       let nextNum = maxRemainingNum + 1;
+      const usedOrderNumbers = new Set<number>(
+        remainingActiveOrders
+          .map((o) => Number(o.orderNumber))
+          .filter((n) => Number.isFinite(n) && n >= 1)
+      );
 
       for (const row of newRows) {
         const safeYear = /^\d{4}$/.test(row.year) ? row.year : currentYear;
-        const safeItems = (row.items.length > 0 ? row.items : [{ name: 'CNC სამუშაო', qty: 0, rowTotal: row.totalCost }])
+        const safeItems = (
+          row.items.length > 0
+            ? row.items
+            : [{ name: 'CNC სამუშაო', qty: 0, rowTotal: row.totalCost }]
+        )
           .slice(0, 30)
           .map((it) => {
             const cleanName = clampStr(it.name, 200) || 'CNC სამუშაო';
             const cleanQty = clampNum(it.qty, 0, 10000);
+            if (typeof it.unitPrice === 'number' && Number.isFinite(it.unitPrice)) {
+              const catMatch = catalogByName.get(cleanName.toLowerCase());
+              return {
+                name: cleanName,
+                qty: cleanQty,
+                unitPrice: clampNum(it.unitPrice, 0, 1000000),
+                isCustom:
+                  typeof it.isCustom === 'boolean' ? it.isCustom : !catMatch,
+              };
+            }
             const catMatch = catalogByName.get(cleanName.toLowerCase());
             if (catMatch) {
               return {
@@ -3452,7 +3514,9 @@ export default function App() {
                 ? Math.max(0, row.totalCost - row.cncCost)
                 : Math.max(0, it.rowTotal);
             const unitPrice =
-              cleanQty > 0 ? clampNum(Number((inferredTotal / cleanQty).toFixed(2)), 0, 1000000) : 0;
+              cleanQty > 0
+                ? clampNum(Number((inferredTotal / cleanQty).toFixed(2)), 0, 1000000)
+                : 0;
             return {
               name: cleanName,
               qty: cleanQty,
@@ -3466,14 +3530,26 @@ export default function App() {
         const expectedSum = Number(
           (safeItems.reduce((s, i) => s + i.qty * i.unitPrice, 0) + cleanCnc).toFixed(2)
         );
-        const manualTotal = Math.abs(expectedSum - cleanTotal) > 0.05;
+        const manualTotal =
+          typeof row.manualTotal === 'boolean'
+            ? row.manualTotal
+            : Math.abs(expectedSum - cleanTotal) > 0.05;
 
         const createdDate = /^\d{4}-\d{2}-\d{2}$/.test(row.createdDate)
           ? row.createdDate
           : getTodayIso();
 
-        const orderNum = nextNum;
-        nextNum += 1;
+        const preferredNum =
+          mode === 'replace' &&
+          typeof row.orderNumber === 'number' &&
+          Number.isFinite(row.orderNumber) &&
+          row.orderNumber >= 1 &&
+          !usedOrderNumbers.has(Math.round(row.orderNumber))
+            ? Math.round(row.orderNumber)
+            : null;
+        const orderNum = preferredNum ?? nextNum;
+        usedOrderNumbers.add(orderNum);
+        nextNum = Math.max(nextNum, orderNum + 1);
 
         ops.push({
           kind: 'set',
@@ -3501,7 +3577,7 @@ export default function App() {
                 ? row.completedDate
                 : '',
             needsInvoice: !!row.needsInvoice,
-            taxId: row.needsInvoice ? clampStr(row.taxId || '', 40) : '',
+            taxId: clampStr(row.taxId || '', 40),
             note: clampStr(row.note, 1000),
             createdBy: uid,
             createdAt: serverTimestamp(),
@@ -4168,6 +4244,16 @@ export default function App() {
                       {previewRole ? ` · ხედვა: ${ROLE_META[previewRole].label}` : ''}
                     </div>
                   </DropdownMenuLabel>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setProfileNameInput(memberProfile.displayName);
+                      setProfileNameModalOpen(true);
+                    }}
+                    className="h-8 px-2 text-xs font-medium gap-2 cursor-pointer"
+                  >
+                    <Pencil className="size-3.5" />
+                    <span>სახელის შეცვლა</span>
+                  </DropdownMenuItem>
                 </DropdownMenuGroup>
 
                 {isRealAdmin && (
@@ -4439,6 +4525,61 @@ export default function App() {
               </Button>
               <Button type="submit" className="h-9 px-4 text-sm font-medium">
                 დამატება
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Self-service Profile Name Dialog (all roles) */}
+      <Dialog
+        open={profileNameModalOpen}
+        onOpenChange={(next) => {
+          if (!savingProfileName) setProfileNameModalOpen(next);
+        }}
+      >
+        <DialogContent className="sm:max-w-xs p-0 gap-0">
+          <DialogHeader className="px-5 pt-5 pb-3.5 border-b border-border">
+            <DialogTitle className="text-base font-semibold">სახელი და გვარი</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              განაახლეთ თქვენი სახელი და გვარი, რომელიც ჩატსა და აქტივობაში ჩანს.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveOwnDisplayName}>
+            <div className="px-5 py-4 space-y-1.5">
+              <Label
+                htmlFor="own-display-name-input"
+                className="text-xs font-medium text-muted-foreground"
+              >
+                სახელი და გვარი
+              </Label>
+              <Input
+                id="own-display-name-input"
+                type="text"
+                required
+                maxLength={100}
+                value={profileNameInput}
+                onChange={(e) => setProfileNameInput(e.target.value)}
+                placeholder="მაგ: გიორგი ბერიძე"
+                className="h-9 text-sm"
+              />
+            </div>
+            <DialogFooter className="mx-0 mb-0 px-5 py-3 border-t border-border bg-muted">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savingProfileName}
+                onClick={() => setProfileNameModalOpen(false)}
+                className="h-9 px-3.5 text-sm"
+              >
+                გაუქმება
+              </Button>
+              <Button
+                type="submit"
+                disabled={savingProfileName}
+                className="h-9 px-4 text-sm font-medium"
+              >
+                {savingProfileName ? 'ინახება...' : 'შენახვა'}
               </Button>
             </DialogFooter>
           </form>
