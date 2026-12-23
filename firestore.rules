@@ -1,0 +1,694 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Global Primitives & RBAC Helpers
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function memberExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/members/$(request.auth.uid));
+    }
+
+    function memberRole() {
+      return get(/databases/$(database)/documents/members/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return memberExists() && memberRole() == 'admin';
+    }
+
+    function isOperator() {
+      return memberExists() && memberRole() == 'operator';
+    }
+
+    function isAccountant() {
+      return memberExists() && memberRole() == 'accountant';
+    }
+
+    function isFullStaff() {
+      return isAdmin() || isOperator();
+    }
+
+    function isAnyStaff() {
+      return isAdmin() || isOperator() || isAccountant();
+    }
+
+    function isValidWorkspaceId(val) {
+      return val is string && val.size() <= 16 && val == 'geodecor';
+    }
+
+    function isValidRole(val) {
+      return val is string && val.size() <= 20 && (val == 'admin' || val == 'operator' || val == 'accountant');
+    }
+
+    function isValidTheme(val) {
+      return val is string && val.size() <= 20 && (val == 'steel' || val == 'light');
+    }
+
+    function isValidYearStr(val) {
+      return val is string && val.size() == 4 && val.matches('^\\d{4}$');
+    }
+
+    function isValidIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidOptionalIsoDate(val) {
+      return val is string && (val.size() == 0 || (val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$')));
+    }
+
+    function isValidOptionalPhotoUrl(val) {
+      return val is string && (val.size() == 0 || (val.size() <= 500 && val.matches('^https://.*$')));
+    }
+
+    function isValidNotificationSection(val) {
+      return val is string && val.size() <= 20 && (val == 'orders' || val == 'catalog' || val == 'summary' || val == 'inventory');
+    }
+
+    // =========================================================================
+    // Phase 4: Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidSettings(data) {
+      return data.keys().hasAll(['workspaceId', 'theme', 'years', 'rate1', 'rate2', 'seeded', 'nextOrderSeq', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'theme', 'years', 'rate1', 'rate2', 'seeded', 'nextOrderSeq', 'updatedAt'])
+        && isValidWorkspaceId(data.workspaceId)
+        && isValidTheme(data.theme)
+        && data.years is list && data.years.size() >= 1 && data.years.size() <= 30 && isValidYearStr(data.years[0])
+        && data.rate1 is number && data.rate1 >= 0 && data.rate1 <= 100
+        && data.rate2 is number && data.rate2 >= 0 && data.rate2 <= 100
+        && data.seeded is bool
+        && data.nextOrderSeq is number && data.nextOrderSeq >= 1 && data.nextOrderSeq <= 10000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, uid) {
+      return data.keys().hasAll(['uid', 'workspaceId', 'displayName', 'role', 'avatar', 'inviteId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'workspaceId', 'displayName', 'role', 'avatar', 'inviteId', 'photoURL', 'isOnline', 'lastSeenAt', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && isValidWorkspaceId(data.workspaceId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && isValidRole(data.role)
+        && data.avatar is string && data.avatar.size() >= 1 && data.avatar.size() <= 4
+        && data.inviteId is string && data.inviteId.size() <= 128
+        && (!('photoURL' in data) || isValidOptionalPhotoUrl(data.photoURL))
+        && (!('isOnline' in data) || data.isOnline is bool)
+        && (!('lastSeenAt' in data) || data.lastSeenAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberPrivate(data, uid) {
+      return data.keys().hasAll(['uid', 'workspaceId', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'workspaceId', 'email', 'hiddenChatIds', 'chatClearedBeforeMs', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && isValidWorkspaceId(data.workspaceId)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && (!('hiddenChatIds' in data) || (
+          data.hiddenChatIds is list &&
+          data.hiddenChatIds.size() <= 2000 &&
+          (data.hiddenChatIds.size() == 0 || (data.hiddenChatIds[0] is string && data.hiddenChatIds[0].size() >= 1 && data.hiddenChatIds[0].size() <= 128))
+        ))
+        && (!('chatClearedBeforeMs' in data) || (data.chatClearedBeforeMs is number && data.chatClearedBeforeMs >= 0))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['workspaceId', 'email', 'displayName', 'role', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['workspaceId', 'email', 'displayName', 'role', 'createdBy', 'createdAt'])
+        && isValidWorkspaceId(data.workspaceId)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && isValidRole(data.role)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrderFirstItem(item) {
+      return item is map
+        && item.keys().hasAll(['name', 'qty', 'unitPrice', 'isCustom'])
+        && item.keys().hasOnly(['name', 'qty', 'unitPrice', 'isCustom'])
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 200
+        && item.qty is number && item.qty >= 0 && item.qty <= 10000
+        && item.unitPrice is number && item.unitPrice >= 0 && item.unitPrice <= 1000000
+        && item.isCustom is bool;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'orderNumber', 'year', 'clientName', 'phone', 'email',
+          'items', 'cncCost', 'totalCost', 'manualTotal', 'createdDate',
+          'confirmed', 'confirmedDate', 'completed', 'completedDate',
+          'note', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'orderNumber', 'year', 'clientName', 'phone', 'email',
+          'items', 'cncCost', 'totalCost', 'manualTotal', 'createdDate',
+          'confirmed', 'confirmedDate', 'completed', 'completedDate',
+          'needsInvoice', 'taxId', 'deletedAt',
+          'note', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidWorkspaceId(data.workspaceId)
+        && data.orderNumber is number && data.orderNumber >= 1 && data.orderNumber <= 10000000
+        && isValidYearStr(data.year)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 150
+        && data.phone is string && data.phone.size() <= 60
+        && data.email is string && data.email.size() <= 150
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && isValidOrderFirstItem(data.items[0])
+        && data.cncCost is number && data.cncCost >= 0 && data.cncCost <= 10000000
+        && data.totalCost is number && data.totalCost >= 0 && data.totalCost <= 100000000
+        && data.manualTotal is bool
+        && isValidIsoDate(data.createdDate)
+        && data.confirmed is bool
+        && isValidOptionalIsoDate(data.confirmedDate)
+        && data.completed is bool
+        && isValidOptionalIsoDate(data.completedDate)
+        && (!('needsInvoice' in data) || data.needsInvoice is bool)
+        && (!('taxId' in data) || (data.taxId is string && data.taxId.size() <= 40))
+        && (!('deletedAt' in data) || data.deletedAt is timestamp)
+        && data.note is string && data.note.size() <= 1000
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCatalogCategory(val) {
+      return val is string && val.size() <= 40 && (
+        val == 'MDF' ||
+        val == 'დაშპონილი MDF 1/2' ||
+        val == 'დაშპონილი MDF 1/1' ||
+        val == 'სტანდარტული'
+      );
+    }
+
+    function isValidCatalogItem(data) {
+      return data.keys().hasAll(['workspaceId', 'name', 'category', 'price', 'sortOrder', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'name', 'category', 'price', 'sortOrder', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidWorkspaceId(data.workspaceId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && isValidCatalogCategory(data.category)
+        && data.price is number && data.price >= 0 && data.price <= 1000000
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 100000
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'toolId', 'type', 'code', 'name', 'specs',
+          'qty', 'minQty', 'updatedAtText', 'updatedBy', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'toolId', 'type', 'code', 'name', 'specs',
+          'qty', 'minQty', 'sortOrder', 'updatedAtText', 'updatedBy', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidWorkspaceId(data.workspaceId)
+        && data.toolId is string && data.toolId.size() <= 40
+        && data.type is string && (data.type == 'bit' || data.type == 'collet')
+        && data.code is string && data.code.size() <= 60
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.specs is string && data.specs.size() <= 300
+        && data.qty is number && data.qty >= 0 && data.qty <= 100000
+        && data.minQty is number && data.minQty >= 0 && data.minQty <= 100000
+        && (!('sortOrder' in data) || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 100000))
+        && data.updatedAtText is string && data.updatedAtText.size() <= 40
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRequisitionItem(data) {
+      return data.keys().hasAll(['workspaceId', 'invId', 'toolId', 'code', 'name', 'qty', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'invId', 'toolId', 'code', 'name', 'qty', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidWorkspaceId(data.workspaceId)
+        && isValidId(data.invId)
+        && data.toolId is string && data.toolId.size() <= 40
+        && data.code is string && data.code.size() <= 60
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.qty is number && data.qty >= 1 && data.qty <= 10000
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['workspaceId', 'senderUid', 'senderRole', 'senderName', 'text', 'orderRef', 'timeText', 'createdAt'])
+        && data.keys().hasOnly(['workspaceId', 'senderUid', 'senderRole', 'senderName', 'senderPhotoUrl', 'text', 'orderRef', 'timeText', 'createdAt'])
+        && isValidWorkspaceId(data.workspaceId)
+        && data.senderUid is string && data.senderUid == request.auth.uid && isValidId(data.senderUid)
+        && isValidRole(data.senderRole)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && (!('senderPhotoUrl' in data) || isValidOptionalPhotoUrl(data.senderPhotoUrl))
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 1000
+        && data.orderRef is string && data.orderRef.size() <= 30
+        && data.timeText is string && data.timeText.size() >= 1 && data.timeText.size() <= 20
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['workspaceId', 'actorUid', 'actorLabel', 'text', 'timeText', 'orderNumber', 'createdAt'])
+        && data.keys().hasOnly(['workspaceId', 'actorUid', 'actorLabel', 'text', 'timeText', 'orderNumber', 'section', 'createdAt'])
+        && isValidWorkspaceId(data.workspaceId)
+        && data.actorUid is string && data.actorUid == request.auth.uid && isValidId(data.actorUid)
+        && data.actorLabel is string && data.actorLabel.size() >= 1 && data.actorLabel.size() <= 100
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 500
+        && data.timeText is string && data.timeText.size() >= 1 && data.timeText.size() <= 20
+        && data.orderNumber is number && data.orderNumber >= 0 && data.orderNumber <= 10000000
+        && (!('section' in data) || isValidNotificationSection(data.section))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTrashAudit(data, orderId) {
+      return data.keys().hasAll([
+          'workspaceId', 'orderId', 'orderNumber', 'clientName',
+          'deletedByUid', 'deletedByName', 'deletedByRole', 'deletedByEmail', 'deletedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'orderId', 'orderNumber', 'clientName',
+          'deletedByUid', 'deletedByName', 'deletedByRole', 'deletedByEmail', 'deletedAt'
+        ])
+        && isValidWorkspaceId(data.workspaceId)
+        && data.orderId is string && data.orderId == orderId && isValidId(data.orderId)
+        && data.orderNumber is number && data.orderNumber >= 1 && data.orderNumber <= 10000000
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 150
+        && data.deletedByUid is string && data.deletedByUid == request.auth.uid && isValidId(data.deletedByUid)
+        && data.deletedByName is string && data.deletedByName.size() >= 1 && data.deletedByName.size() <= 100
+        && isValidRole(data.deletedByRole)
+        && data.deletedByEmail is string && data.deletedByEmail.size() >= 3 && data.deletedByEmail.size() <= 150
+        && request.auth.token.email is string && data.deletedByEmail == request.auth.token.email.lower()
+        && data.deletedAt is timestamp;
+    }
+
+    function isValidYearArchive(data, yearId) {
+      return data.keys().hasAll([
+          'workspaceId', 'year', 'monthCounts', 'monthCncTotals',
+          'archivedOrdersCount', 'archivedBy', 'archivedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'year', 'monthCounts', 'monthCncTotals',
+          'archivedOrdersCount', 'archivedBy', 'archivedAt', 'updatedAt'
+        ])
+        && isValidWorkspaceId(data.workspaceId)
+        && isValidYearStr(yearId)
+        && data.year is string && data.year == yearId
+        && data.monthCounts is list && data.monthCounts.size() == 12
+        && data.monthCounts[0] is number && data.monthCounts[0] >= 0 && data.monthCounts[0] <= 1000000
+        && data.monthCncTotals is list && data.monthCncTotals.size() == 12
+        && data.monthCncTotals[0] is number && data.monthCncTotals[0] >= 0 && data.monthCncTotals[0] <= 1000000000
+        && data.archivedOrdersCount is number && data.archivedOrdersCount >= 0 && data.archivedOrdersCount <= 1000000
+        && isValidId(data.archivedBy) && data.archivedBy == request.auth.uid
+        && data.archivedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 1. Workspace Settings (/settings/workspace)
+    match /settings/{settingId} {
+      allow get: if isSignedIn() && settingId == 'workspace' && isAnyStaff();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && settingId == 'workspace'
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && settingId == 'workspace'
+        && isValidSettings(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Admin updates any setting (theme, rates, years, seeded, nextOrderSeq)
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'years', 'rate1', 'rate2', 'seeded', 'nextOrderSeq', 'updatedAt'])) ||
+          // Action: Operator or Accountant updates years or monotonically increments order sequence when creating orders
+          ((isOperator() || isAccountant())
+            && incoming().nextOrderSeq >= existing().nextOrderSeq
+            && incoming().diff(existing()).affectedKeys().hasOnly(['years', 'nextOrderSeq', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // 2. Staff Profiles — Non-PII (/members/{memberId})
+    match /members/{memberId} {
+      allow get: if isSignedIn() && isValidId(memberId) && (isOwner(memberId) || isAnyStaff());
+      allow list: if isSignedIn() && isAnyStaff() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(memberId)
+        && isValidMember(incoming(), memberId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (!('lastSeenAt' in incoming()) || incoming().lastSeenAt == request.time)
+        && (
+          // Admin creating a member record
+          isAdmin() ||
+          // Invited user claiming their verified invite role
+          (
+            isOwner(memberId)
+            && isValidId(incoming().inviteId)
+            && exists(/databases/$(database)/documents/invites/$(incoming().inviteId))
+            && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.workspaceId == 'geodecor'
+            && request.auth.token.email is string
+            && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.email == request.auth.token.email.lower()
+            && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.role == incoming().role
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(memberId)
+        && isValidMember(incoming(), memberId)
+        && incoming().uid == existing().uid
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['lastSeenAt']) || incoming().lastSeenAt == request.time)
+        && (
+          // Action: Admin edits role, profile, or own online presence
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'avatar', 'photoURL', 'isOnline', 'lastSeenAt', 'updatedAt'])) ||
+          // Action: Member edits own display name / avatar / photoURL / online presence only (cannot change role)
+          (isOwner(memberId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatar', 'photoURL', 'isOnline', 'lastSeenAt', 'updatedAt']))
+        );
+      allow delete: if isSignedIn() && isValidId(memberId) && isAdmin() && memberId != request.auth.uid && existing().workspaceId == 'geodecor';
+    }
+
+    // 3. Staff Private Info — PII Isolated (/memberPrivate/{memberId})
+    match /memberPrivate/{memberId} {
+      allow get: if isSignedIn() && isValidId(memberId) && (isOwner(memberId) || isAdmin());
+      allow list: if isSignedIn() && isAdmin() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(memberId)
+        && isValidMemberPrivate(incoming(), memberId)
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(memberId) && request.auth.token.email is string && incoming().email == request.auth.token.email.lower()) ||
+          isAdmin()
+        );
+      allow update: if isSignedIn()
+        && isValidId(memberId)
+        && isValidMemberPrivate(incoming(), memberId)
+        && incoming().uid == existing().uid
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']) &&
+            ((isOwner(memberId) && request.auth.token.email is string && incoming().email == request.auth.token.email.lower()) || isAdmin())
+          ) ||
+          (
+            isOwner(memberId) &&
+            incoming().email == existing().email &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['hiddenChatIds', 'chatClearedBeforeMs', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(memberId) && isAdmin() && existing().workspaceId == 'geodecor';
+    }
+
+    // 4. Team Invitations (/invites/{inviteId})
+    match /invites/{inviteId} {
+      allow get: if isSignedIn() && isValidId(inviteId) && existing().workspaceId == 'geodecor' && (isAdmin() || (request.auth.token.email is string && existing().email == request.auth.token.email.lower()));
+      allow list: if isSignedIn() && (
+        (isAdmin() && resource.data.workspaceId == 'geodecor') ||
+        (resource.data.workspaceId == 'geodecor' && request.auth.token.email is string && resource.data.email == request.auth.token.email.lower())
+      );
+      allow create: if isSignedIn()
+        && isValidId(inviteId)
+        && isValidInvite(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(inviteId)
+        && isValidInvite(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role'])
+        && isAdmin();
+      allow delete: if isSignedIn()
+        && isValidId(inviteId)
+        && existing().workspaceId == 'geodecor'
+        && (isAdmin() || (request.auth.token.email is string && existing().email == request.auth.token.email.lower()));
+    }
+
+    // 5. Production Orders (/orders/{orderId})
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && isAnyStaff() && existing().workspaceId == 'geodecor';
+      allow list: if isSignedIn() && isAnyStaff() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAnyStaff();
+      allow update: if isSignedIn()
+        && isValidId(orderId)
+        && existing().workspaceId == 'geodecor'
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdDate == existing().createdDate
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Staff move order to Trash (soft delete with 30-day retention, resilient for legacy orders)
+          (isAnyStaff() && 'deletedAt' in incoming() && incoming().deletedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])) ||
+          // Action: Staff restore order from Trash (resilient for legacy orders)
+          (isAnyStaff() && !('deletedAt' in incoming()) && incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt', 'updatedAt'])) ||
+          // Action: Staff toggle confirmed status (resilient for legacy/imported orders)
+          (isAnyStaff()
+            && incoming().confirmed is bool
+            && isValidOptionalIsoDate(incoming().confirmedDate)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['confirmed', 'confirmedDate', 'updatedAt'])) ||
+          // Action: Staff toggle completed status (resilient for legacy/imported orders)
+          (isAnyStaff()
+            && incoming().completed is bool
+            && isValidOptionalIsoDate(incoming().completedDate)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'completedDate', 'updatedAt'])) ||
+          // Action: Staff update CNC / total pricing fields (strictly type- and range-checked, resilient for legacy orders)
+          (isAnyStaff()
+            && incoming().cncCost is number && incoming().cncCost >= 0 && incoming().cncCost <= 10000000
+            && incoming().totalCost is number && incoming().totalCost >= 0 && incoming().totalCost <= 100000000
+            && incoming().manualTotal is bool
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cncCost', 'totalCost', 'manualTotal', 'updatedAt'])) ||
+          // Full content edits strictly enforce isValidOrder(incoming())
+          (isValidOrder(incoming()) && (
+            // Action: Admin full edit including orderNumber or year (createdDate remains immutable)
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'orderNumber', 'year', 'clientName', 'phone', 'email', 'items',
+              'cncCost', 'totalCost', 'manualTotal',
+              'confirmed', 'confirmedDate', 'completed', 'completedDate',
+              'needsInvoice', 'taxId', 'note', 'updatedAt'
+            ])) ||
+            // Action: Staff edit order details (createdDate remains immutable)
+            (isAnyStaff() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'clientName', 'phone', 'email', 'items',
+              'cncCost', 'totalCost', 'manualTotal',
+              'confirmed', 'confirmedDate', 'completed', 'completedDate',
+              'needsInvoice', 'taxId', 'note', 'updatedAt'
+            ]))
+          ))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(orderId)
+        && existing().workspaceId == 'geodecor'
+        && (
+          isAdmin() ||
+          (isAnyStaff() && 'deletedAt' in existing() && request.time >= existing().deletedAt + duration.value(29, 'd'))
+        );
+    }
+
+    // 6. Board Price Catalog (/catalog/{catalogId}) — Readable by all staff for OrderModal; editable by Admin only
+    match /catalog/{catalogId} {
+      allow get: if isSignedIn() && isValidId(catalogId) && isAnyStaff() && existing().workspaceId == 'geodecor';
+      allow list: if isSignedIn() && isAnyStaff() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(catalogId)
+        && isValidCatalogItem(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(catalogId)
+        && isValidCatalogItem(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'price', 'sortOrder', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(catalogId) && isAdmin() && existing().workspaceId == 'geodecor';
+    }
+
+    // 7. CNC Tools Inventory (/inventory/{inventoryId}) — Admin & Operator Only
+    match /inventory/{inventoryId} {
+      allow get: if isSignedIn() && isValidId(inventoryId) && isFullStaff() && existing().workspaceId == 'geodecor';
+      allow list: if isSignedIn() && isFullStaff() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(inventoryId)
+        && isValidInventoryItem(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isFullStaff();
+      allow update: if isSignedIn()
+        && isValidId(inventoryId)
+        && isValidInventoryItem(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Stock quantity update
+          (isFullStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['qty', 'updatedAtText', 'updatedBy', 'updatedAt'])) ||
+          // Action: Full tool spec update
+          (isFullStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['toolId', 'type', 'code', 'name', 'specs', 'qty', 'minQty', 'sortOrder', 'updatedAtText', 'updatedBy', 'updatedAt']))
+        );
+      allow delete: if isSignedIn() && isValidId(inventoryId) && isFullStaff() && existing().workspaceId == 'geodecor';
+    }
+
+    // 8. Requisition List (/requisitions/{reqId}) — Admin & Operator Only
+    match /requisitions/{reqId} {
+      allow get: if isSignedIn() && isValidId(reqId) && isFullStaff() && existing().workspaceId == 'geodecor';
+      allow list: if isSignedIn() && isFullStaff() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(reqId)
+        && isValidRequisitionItem(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isFullStaff()
+        && exists(/databases/$(database)/documents/inventory/$(incoming().invId))
+        && get(/databases/$(database)/documents/inventory/$(incoming().invId)).data.workspaceId == 'geodecor';
+      allow update: if isSignedIn()
+        && isValidId(reqId)
+        && isValidRequisitionItem(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().invId == existing().invId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['qty', 'updatedAt'])
+        && isFullStaff();
+      allow delete: if isSignedIn() && isValidId(reqId) && isFullStaff() && existing().workspaceId == 'geodecor';
+    }
+
+    // 9. Internal Team Chat (/chatMessages/{msgId})
+    match /chatMessages/{msgId} {
+      allow get: if isSignedIn() && isValidId(msgId) && isAnyStaff() && existing().workspaceId == 'geodecor';
+      allow list: if isSignedIn() && isAnyStaff() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(msgId)
+        && isValidChatMessage(incoming())
+        && incoming().createdAt == request.time
+        && (
+          (isAdmin() && incoming().senderRole == 'admin') ||
+          (isOperator() && incoming().senderRole == 'operator') ||
+          (isAccountant() && incoming().senderRole == 'accountant')
+        );
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(msgId) && isAdmin() && existing().workspaceId == 'geodecor';
+    }
+
+    // 10. Activity Notifications (/notifications/{notifId})
+    match /notifications/{notifId} {
+      allow get: if isSignedIn() && isValidId(notifId) && isAnyStaff() && existing().workspaceId == 'geodecor';
+      allow list: if isSignedIn() && isAnyStaff() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(notifId)
+        && isValidNotification(incoming())
+        && incoming().createdAt == request.time
+        && (
+          (!('section' in incoming()) && isAnyStaff()) ||
+          (incoming().section == 'orders' && isAnyStaff()) ||
+          (incoming().section == 'inventory' && isFullStaff()) ||
+          ((incoming().section == 'catalog' || incoming().section == 'summary') && isAdmin())
+        );
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(notifId) && isAdmin() && existing().workspaceId == 'geodecor';
+    }
+
+    // 11. Order Trash Audit — Admin-readable only (/trashAudit/{orderId})
+    match /trashAudit/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && isAdmin() && existing().workspaceId == 'geodecor';
+      allow list: if isSignedIn() && isAdmin() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(orderId)
+        && isValidTrashAudit(incoming(), orderId)
+        && incoming().deletedAt == request.time
+        && isAnyStaff()
+        && (
+          (isAdmin() && incoming().deletedByRole == 'admin') ||
+          (isOperator() && incoming().deletedByRole == 'operator') ||
+          (isAccountant() && incoming().deletedByRole == 'accountant')
+        )
+        && exists(/databases/$(database)/documents/orders/$(orderId));
+      allow update: if isSignedIn()
+        && isValidId(orderId)
+        && existing().workspaceId == 'geodecor'
+        && isValidTrashAudit(incoming(), orderId)
+        && incoming().deletedAt == request.time
+        && isAnyStaff()
+        && (
+          (isAdmin() && incoming().deletedByRole == 'admin') ||
+          (isOperator() && incoming().deletedByRole == 'operator') ||
+          (isAccountant() && incoming().deletedByRole == 'accountant')
+        )
+        && exists(/databases/$(database)/documents/orders/$(orderId));
+      allow delete: if isSignedIn()
+        && isValidId(orderId)
+        && isAnyStaff()
+        && (resource == null || resource.data.workspaceId == 'geodecor');
+    }
+
+    // 12. Compact Annual Summary Archives — Admin only (/yearArchives/{yearId})
+    match /yearArchives/{yearId} {
+      allow get: if isSignedIn() && isValidYearStr(yearId) && isAdmin() && (resource == null || existing().workspaceId == 'geodecor');
+      allow list: if isSignedIn() && isAdmin() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidYearStr(yearId)
+        && isAdmin()
+        && isValidYearArchive(incoming(), yearId)
+        && incoming().archivedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidYearStr(yearId)
+        && isAdmin()
+        && existing().workspaceId == 'geodecor'
+        && isValidYearArchive(incoming(), yearId)
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().year == existing().year
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'monthCounts', 'monthCncTotals', 'archivedOrdersCount', 'archivedBy', 'archivedAt', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidYearStr(yearId) && isAdmin() && existing().workspaceId == 'geodecor';
+    }
+  }
+}

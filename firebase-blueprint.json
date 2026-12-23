@@ -1,0 +1,286 @@
+{
+  "entities": {
+    "WorkspaceSettings": {
+      "title": "WorkspaceSettings",
+      "description": "Global GEODECOR CNC workspace settings including theme, active years list, annual summary percentage rates, and order numbering sequence.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "theme": { "type": "string", "enum": ["steel", "light"] },
+        "years": { "type": "array", "description": "Active production years (1-30 items, 4-digit strings)." },
+        "rate1": { "type": "number", "description": "Annual summary percentage rate 1 (0-100)." },
+        "rate2": { "type": "number", "description": "Annual summary percentage rate 2 (0-100)." },
+        "seeded": { "type": "boolean", "description": "Whether initial default data has been loaded." },
+        "nextOrderSeq": { "type": "number", "description": "Next sequential order number." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "theme", "years", "rate1", "rate2", "seeded", "nextOrderSeq", "updatedAt"]
+    },
+    "MemberProfile": {
+      "title": "MemberProfile",
+      "description": "Non-PII staff profile used for team RBAC and display inside the workspace.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "operator", "accountant"] },
+        "avatar": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "photoURL": { "type": "string", "maxLength": 500, "pattern": "^(|https://.*)$", "description": "Optional HTTPS profile photo URL from Firebase Auth." },
+        "isOnline": { "type": "boolean", "description": "Whether the staff member is currently active online." },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Server timestamp of the member's last online presence heartbeat." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "workspaceId", "displayName", "role", "avatar", "inviteId", "createdAt", "updatedAt"]
+    },
+    "MemberPrivateInfo": {
+      "title": "MemberPrivateInfo",
+      "description": "PII-isolated private contact and chat-visibility record for a workspace member (owner or admin only).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 150 },
+        "hiddenChatIds": { "type": "array", "description": "Bounded list (0-2000) of chat message IDs deleted only for this member." },
+        "chatClearedBeforeMs": { "type": "number", "description": "Epoch milliseconds timestamp; chat messages at or before this time are hidden only for this member." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "workspaceId", "email", "updatedAt"]
+    },
+    "TeamInvite": {
+      "title": "TeamInvite",
+      "description": "Admin-issued invitation granting a specific verified Google email a role in GEODECOR CNC.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 150 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "operator", "accountant"] },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "email", "displayName", "role", "createdBy", "createdAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "CNC production order with client details, multi-board line items, pricing, confirmation and completion status.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "orderNumber": { "type": "number" },
+        "year": { "type": "string", "maxLength": 4, "pattern": "^\\d{4}$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 150 },
+        "items": { "type": "array", "description": "Bounded list (1-30) of board line items." },
+        "cncCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "manualTotal": { "type": "boolean" },
+        "createdDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "confirmed": { "type": "boolean" },
+        "confirmedDate": { "type": "string", "maxLength": 10 },
+        "completed": { "type": "boolean" },
+        "completedDate": { "type": "string", "maxLength": 10 },
+        "needsInvoice": { "type": "boolean", "description": "Whether an invoice must be sent to the client." },
+        "taxId": { "type": "string", "maxLength": 40, "description": "Client identification or tax code for invoicing." },
+        "deletedAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp when the order was moved to Trash (retained for 30 days)." },
+        "note": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId", "orderNumber", "year", "clientName", "phone", "email",
+        "items", "cncCost", "totalCost", "manualTotal", "createdDate",
+        "confirmed", "confirmedDate", "completed", "completedDate",
+        "note", "createdBy", "createdAt", "updatedAt"
+      ]
+    },
+    "TrashAudit": {
+      "title": "TrashAudit",
+      "description": "Admin-only audit record storing which staff account and role moved an order to Trash.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "number" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "deletedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deletedByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "deletedByRole": { "type": "string", "enum": ["admin", "operator", "accountant"] },
+        "deletedByEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 150 },
+        "deletedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId", "orderId", "orderNumber", "clientName",
+        "deletedByUid", "deletedByName", "deletedByRole", "deletedByEmail", "deletedAt"
+      ]
+    },
+    "CatalogItem": {
+      "title": "CatalogItem",
+      "description": "MDF or veneered board pricing entry in the catalog.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "enum": ["MDF", "დაშპონილი MDF 1/2", "დაშპონილი MDF 1/1", "სტანდარტული"] },
+        "price": { "type": "number" },
+        "sortOrder": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "category", "price", "sortOrder", "createdBy", "createdAt", "updatedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "CNC router bit or ER collet stock entry.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "toolId": { "type": "string", "maxLength": 40 },
+        "type": { "type": "string", "enum": ["bit", "collet"] },
+        "code": { "type": "string", "maxLength": 60 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "specs": { "type": "string", "maxLength": 300 },
+        "qty": { "type": "number" },
+        "minQty": { "type": "number" },
+        "sortOrder": { "type": "number" },
+        "updatedAtText": { "type": "string", "maxLength": 40 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId", "toolId", "type", "code", "name", "specs",
+        "qty", "minQty", "updatedAtText", "updatedBy", "createdBy", "createdAt", "updatedAt"
+      ]
+    },
+    "RequisitionItem": {
+      "title": "RequisitionItem",
+      "description": "Tool reorder list item linked to an inventory tool.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "invId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toolId": { "type": "string", "maxLength": 40 },
+        "code": { "type": "string", "maxLength": 60 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "qty": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "invId", "toolId", "code", "name", "qty", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Internal team chat message optionally referencing an order number.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderRole": { "type": "string", "enum": ["admin", "operator", "accountant"] },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "senderPhotoUrl": { "type": "string", "maxLength": 500, "pattern": "^(|https://.*)$", "description": "Optional HTTPS profile photo URL of the message sender." },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "orderRef": { "type": "string", "maxLength": 30 },
+        "timeText": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "senderUid", "senderRole", "senderName", "text", "orderRef", "timeText", "createdAt"]
+    },
+    "ActivityNotification": {
+      "title": "ActivityNotification",
+      "description": "Audit activity log entry displayed in the notification bell.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorLabel": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "timeText": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "orderNumber": { "type": "number" },
+        "section": {
+          "type": "string",
+          "enum": ["orders", "catalog", "summary", "inventory"],
+          "description": "Workspace section this notification belongs to for role-based visibility."
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "actorUid", "actorLabel", "text", "timeText", "orderNumber", "createdAt"]
+    },
+    "YearArchive": {
+      "title": "YearArchive",
+      "description": "Compact 12-month archived summary totals for a year whose orders were exported to Excel and cleared from Firestore.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "year": { "type": "string", "maxLength": 4, "pattern": "^\\d{4}$" },
+        "monthCounts": { "type": "array", "description": "Fixed 12-element array of completed order counts per month (Jan-Dec)." },
+        "monthCncTotals": { "type": "array", "description": "Fixed 12-element array of completed CNC totals per month (Jan-Dec)." },
+        "archivedOrdersCount": { "type": "number", "description": "Total number of orders archived and removed for this year." },
+        "archivedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "archivedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId", "year", "monthCounts", "monthCncTotals",
+        "archivedOrdersCount", "archivedBy", "archivedAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSettings" },
+      "description": "Workspace configuration document (/settings/workspace)."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberProfile" },
+      "description": "Non-PII staff role and display records."
+    },
+    "/memberPrivate/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberPrivateInfo" },
+      "description": "PII-isolated private email records for staff."
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/TeamInvite" },
+      "description": "Pending role invitations issued by Admin."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "CNC production orders across all years."
+    },
+    "/catalog/{catalogId}": {
+      "schema": { "$ref": "#/entities/CatalogItem" },
+      "description": "Board and MDF unit price catalog."
+    },
+    "/inventory/{inventoryId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "CNC router bits and ER collets inventory."
+    },
+    "/requisitions/{reqId}": {
+      "schema": { "$ref": "#/entities/RequisitionItem" },
+      "description": "Tools requisition / reorder list."
+    },
+    "/chatMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Internal team chat messages."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/ActivityNotification" },
+      "description": "Workspace activity log notifications."
+    },
+    "/trashAudit/{orderId}": {
+      "schema": { "$ref": "#/entities/TrashAudit" },
+      "description": "Admin-only audit records for trashed orders."
+    },
+    "/yearArchives/{yearId}": {
+      "schema": { "$ref": "#/entities/YearArchive" },
+      "description": "Admin-only compact monthly summary archives for cleared production years."
+    }
+  }
+}
