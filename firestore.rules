@@ -573,7 +573,7 @@ service cloud.firestore {
         && isAdmin();
     }
 
-    // 6. Board Price Catalog (/catalog/{catalogId}) — Readable by all staff for OrderModal; editable by Admin only
+    // 6. Board Price Catalog (/catalog/{catalogId}) — Readable by all staff; editable by Admin & Accountant
     match /catalog/{catalogId} {
       allow get: if isSignedIn() && isValidId(catalogId) && isAnyStaff() && existing().workspaceId == 'geodecor';
       allow list: if isSignedIn() && isAnyStaff() && resource.data.workspaceId == 'geodecor';
@@ -583,7 +583,7 @@ service cloud.firestore {
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isAdmin();
+        && (isAdmin() || isAccountant());
       allow update: if isSignedIn()
         && isValidId(catalogId)
         && isValidCatalogItem(incoming())
@@ -592,8 +592,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'price', 'sortOrder', 'updatedAt'])
-        && isAdmin();
-      allow delete: if isSignedIn() && isValidId(catalogId) && isAdmin() && existing().workspaceId == 'geodecor';
+        && (isAdmin() || isAccountant());
+      allow delete: if isSignedIn() && isValidId(catalogId) && (isAdmin() || isAccountant()) && existing().workspaceId == 'geodecor';
     }
 
     // 7. CNC Tools Inventory (/inventory/{inventoryId}) — Admin & Operator Only
@@ -678,7 +678,8 @@ service cloud.firestore {
           (!('section' in incoming()) && isAnyStaff()) ||
           (incoming().section == 'orders' && isAnyStaff()) ||
           (incoming().section == 'inventory' && isFullStaff()) ||
-          ((incoming().section == 'catalog' || incoming().section == 'summary') && isAdmin())
+          (incoming().section == 'catalog' && (isAdmin() || isAccountant())) ||
+          (incoming().section == 'summary' && isAdmin())
         );
       allow update: if false;
       allow delete: if isSignedIn() && isValidId(notifId) && isAdmin() && existing().workspaceId == 'geodecor';
@@ -717,10 +718,10 @@ service cloud.firestore {
         && (resource == null || resource.data.workspaceId == 'geodecor');
     }
 
-    // 12. Compact Annual Summary Archives — Admin only (/yearArchives/{yearId})
+    // 12. Compact Annual Summary Archives — Readable by Admin & Operator; writable by Admin only (/yearArchives/{yearId})
     match /yearArchives/{yearId} {
-      allow get: if isSignedIn() && isValidYearStr(yearId) && isAdmin() && (resource == null || existing().workspaceId == 'geodecor');
-      allow list: if isSignedIn() && isAdmin() && resource.data.workspaceId == 'geodecor';
+      allow get: if isSignedIn() && isValidYearStr(yearId) && isFullStaff() && (resource == null || existing().workspaceId == 'geodecor');
+      allow list: if isSignedIn() && isFullStaff() && resource.data.workspaceId == 'geodecor';
       allow create: if isSignedIn()
         && isValidYearStr(yearId)
         && isAdmin()

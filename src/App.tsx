@@ -1072,7 +1072,7 @@ export default function App() {
       !uid ||
       !firebaseUser?.emailVerified ||
       accessState !== 'granted' ||
-      !isEffectiveAdmin ||
+      !(isEffectiveAdmin || effectiveRole === 'operator') ||
       activeTab !== 'summary'
     ) {
       return;
@@ -1132,6 +1132,7 @@ export default function App() {
     firebaseUser?.emailVerified,
     accessState,
     isEffectiveAdmin,
+    effectiveRole,
     activeTab,
     currentYear,
     orders.length,
@@ -2299,12 +2300,12 @@ export default function App() {
     setTimeout(() => setHighlightedOrderNumber(null), 3200);
   };
 
-  // Catalog CRUD (Admin only)
+  // Catalog CRUD (Admin & Accountant)
   const handleSaveCatalogItem = async (
     data: { name: string; category: CatalogCategory; price: number },
     existing: CatalogItemDoc | null
   ) => {
-    if (!uid || !isRealAdmin) return;
+    if (!uid || !(isRealAdmin || realRole === 'accountant')) return;
     if (existing) {
       try {
         await updateDoc(doc(db, 'catalog', existing.id), {
@@ -2351,7 +2352,7 @@ export default function App() {
   };
 
   const handleDeleteCatalogItem = async (item: CatalogItemDoc) => {
-    if (!isRealAdmin) return;
+    if (!(isRealAdmin || realRole === 'accountant')) return;
     try {
       await deleteDoc(doc(db, 'catalog', item.id));
       await logActivity(`წაშალა კატალოგიდან: ${item.name}`, 0, 'catalog');
@@ -2847,7 +2848,7 @@ export default function App() {
   }, [crossYearSummaryOrders, yearCompletedExtraOrders, currentYearOrders]);
 
   const handleCheckCrossYearSummary = async () => {
-    if (!isRealAdmin || checkingCrossYear) return;
+    if (!(isRealAdmin || realRole === 'operator') || checkingCrossYear) return;
     setCheckingCrossYear(true);
     const safeQueryYear = /^\d{4}$/.test(currentYear)
       ? currentYear
@@ -2905,7 +2906,7 @@ export default function App() {
   };
 
   const handleExportYearExcel = async () => {
-    if (!isRealAdmin) return;
+    if (!(isRealAdmin || realRole === 'operator')) return;
     const safeYear = /^\d{4}$/.test(currentYear) ? currentYear : String(new Date().getFullYear());
     try {
       const [yearOrders, freshArch] = await Promise.all([
@@ -3264,7 +3265,7 @@ export default function App() {
   };
 
   const handleSeedCatalogOnly = async () => {
-    if (!uid || !isRealAdmin || seedingBusy) return;
+    if (!uid || !(isRealAdmin || realRole === 'accountant') || seedingBusy) return;
     setSeedingBusy(true);
     try {
       const existingIds = new Set(catalog.map((c) => c.id));
@@ -3286,7 +3287,7 @@ export default function App() {
           addedCount += 1;
         }
       });
-      if (settingsDocExists) {
+      if (settingsDocExists && isRealAdmin) {
         batch.update(doc(db, 'settings', 'workspace'), {
           seeded: true,
           updatedAt: serverTimestamp(),
@@ -3459,7 +3460,7 @@ export default function App() {
 
   const handleImportExcelOrders = async (
     rows: ParsedOrderRow[],
-    mode: 'add' | 'replace'
+    mode: 'add' | 'prepend' | 'replace'
   ) => {
     if (!uid || !isRealAdmin || seedingBusy || rows.length === 0) return;
     setSeedingBusy(true);
@@ -3467,9 +3468,12 @@ export default function App() {
       const allTargetYears = Array.from(
         new Set(rows.map((r) => (/^\d{4}$/.test(r.year) ? r.year : currentYear)))
       );
-      const extraYears = allTargetYears.filter((y) => y !== currentYear);
-      const extraYearOrders: OrderDoc[] = [];
-      for (const y of extraYears) {
+      const yearsToFetch =
+        mode === 'prepend'
+          ? allTargetYears
+          : allTargetYears.filter((y) => y !== currentYear);
+      const fetchedOrders: OrderDoc[] = [];
+      for (const y of yearsToFetch) {
         const snap = await getDocs(
           query(
             collection(db, 'orders'),
@@ -3479,21 +3483,49 @@ export default function App() {
           )
         );
         snap.docs.forEach((d) => {
-          extraYearOrders.push({ id: d.id, ...(d.data() as Omit<OrderDoc, 'id'>) });
+          fetchedOrders.push({ id: d.id, ...(d.data() as Omit<OrderDoc, 'id'>) });
         });
       }
-      const combinedOrders = [...orders, ...extraYearOrders];
+      const combinedById = new Map<string, OrderDoc>();
+      for (const ord of mode === 'prepend' ? [...fetchedOrders, ...orders] : [...orders, ...fetchedOrders]) {
+        combinedById.set(ord.id, ord);
+      }
+      const combinedOrders = Array.from(combinedById.values());
       const combinedActiveOrders = combinedOrders.filter((o) => !o.deletedAt);
 
       const { newRows, duplicateCount } =
-        mode === 'add'
+        mode === 'add' || mode === 'prepend'
           ? partitionExcelOrderRows(rows, combinedActiveOrders, currentYear)
           : { newRows: rows, duplicateCount: 0 };
 
-      if (mode === 'add' && newRows.length === 0) {
-        showToast('ატვირთულ ფაილში ყველა შეკვეთა უკვე ბაზაშია', 'info');
+      if ((mode === 'add' || mode === 'prepend') && newRows.length === 0) {
+        showToast('ატვირთულ მონაცემებში ყველა შეკვეთა უკვე ბაზაშია', 'info');
         return;
       }
+
+      const orderedRows =
+        mode === 'prepend'
+          ? newRows
+              .map((row, idx) => ({ row, idx }))
+              .sort((a, b) => {
+                const da = /^\d{4}-\d{2}-\d{2}$/.test(a.row.createdDate)
+                  ? a.row.createdDate
+                  : '9999-99-99';
+                const dbDate = /^\d{4}-\d{2}-\d{2}$/.test(b.row.createdDate)
+                  ? b.row.createdDate
+                  : '9999-99-99';
+                if (da !== dbDate) return da.localeCompare(dbDate);
+                const ca = /^\d{4}-\d{2}-\d{2}$/.test(a.row.completedDate)
+                  ? a.row.completedDate
+                  : da;
+                const cb = /^\d{4}-\d{2}-\d{2}$/.test(b.row.completedDate)
+                  ? b.row.completedDate
+                  : dbDate;
+                if (ca !== cb) return ca.localeCompare(cb);
+                return a.idx - b.idx;
+              })
+              .map((entry) => entry.row)
+          : newRows;
 
       const catalogByName = new Map<string, CatalogItemDoc>();
       for (const c of catalog) {
@@ -3501,11 +3533,12 @@ export default function App() {
       }
 
       const targetYears = new Set(
-        newRows.map((r) => (/^\d{4}$/.test(r.year) ? r.year : currentYear))
+        orderedRows.map((r) => (/^\d{4}$/.test(r.year) ? r.year : currentYear))
       );
 
       const ops: Array<
         | { kind: 'delete'; id: string }
+        | { kind: 'update'; id: string; data: Record<string, unknown> }
         | { kind: 'set'; id: string; data: Record<string, unknown> }
       > = [];
 
@@ -3519,19 +3552,53 @@ export default function App() {
       }
 
       const remainingActiveOrders = remainingOrders.filter((o) => !o.deletedAt);
-      const maxRemainingNum = remainingActiveOrders.reduce(
-        (m, o) => Math.max(m, Number.isFinite(Number(o.orderNumber)) ? Number(o.orderNumber) : 0),
-        0
-      );
+      const prependCount = mode === 'prepend' ? orderedRows.length : 0;
 
-      let nextNum = maxRemainingNum + 1;
-      const usedOrderNumbers = new Set<number>(
-        remainingActiveOrders
-          .map((o) => Number(o.orderNumber))
-          .filter((n) => Number.isFinite(n) && n >= 1)
-      );
+      let nextNum = 1;
+      let maxShiftedNum = 0;
+      const usedOrderNumbers = new Set<number>();
 
-      for (const row of newRows) {
+      if (mode === 'prepend') {
+        // Shift existing active orders upward first so #1..#K opens cleanly at the bottom
+        const ordersToShift = remainingActiveOrders
+          .filter((o) => targetYears.has(o.year))
+          .sort((a, b) => (Number(a.orderNumber) || 0) - (Number(b.orderNumber) || 0));
+        let fallbackShiftCursor = prependCount + 1;
+        for (const existingOrd of ordersToShift) {
+          const oldNum = Number(existingOrd.orderNumber);
+          const shiftedNum =
+            Number.isFinite(oldNum) && oldNum >= 1 && !usedOrderNumbers.has(Math.round(oldNum) + prependCount)
+              ? Math.round(oldNum) + prependCount
+              : (() => {
+                  while (usedOrderNumbers.has(fallbackShiftCursor)) fallbackShiftCursor += 1;
+                  return fallbackShiftCursor;
+                })();
+          usedOrderNumbers.add(shiftedNum);
+          fallbackShiftCursor = Math.max(fallbackShiftCursor, shiftedNum + 1);
+          maxShiftedNum = Math.max(maxShiftedNum, shiftedNum);
+          ops.push({
+            kind: 'update',
+            id: existingOrd.id,
+            data: {
+              orderNumber: clampNum(shiftedNum, 1, 10000000),
+              updatedAt: serverTimestamp(),
+            },
+          });
+        }
+        nextNum = 1;
+      } else {
+        const maxRemainingNum = remainingActiveOrders.reduce(
+          (m, o) => Math.max(m, Number.isFinite(Number(o.orderNumber)) ? Number(o.orderNumber) : 0),
+          0
+        );
+        nextNum = maxRemainingNum + 1;
+        remainingActiveOrders.forEach((o) => {
+          const n = Number(o.orderNumber);
+          if (Number.isFinite(n) && n >= 1) usedOrderNumbers.add(n);
+        });
+      }
+
+      for (const row of orderedRows) {
         const safeYear = /^\d{4}$/.test(row.year) ? row.year : currentYear;
         const safeItems = (
           row.items.length > 0
@@ -3638,12 +3705,14 @@ export default function App() {
         });
       }
 
-      const CHUNK_SIZE = 400;
+      const CHUNK_SIZE = 350;
       for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
         const batch = writeBatch(db);
         for (const op of ops.slice(i, i + CHUNK_SIZE)) {
           if (op.kind === 'delete') {
             batch.delete(doc(db, 'orders', op.id));
+          } else if (op.kind === 'update') {
+            batch.update(doc(db, 'orders', op.id), op.data);
           } else {
             batch.set(doc(db, 'orders', op.id), op.data);
           }
@@ -3657,20 +3726,94 @@ export default function App() {
         .filter((y) => /^\d{4}$/.test(y))
         .slice(0, 30);
 
+      const finalNextSeq =
+        mode === 'prepend'
+          ? Math.max(nextNum, maxShiftedNum + 1)
+          : Math.max(1, nextNum);
+
       await saveWorkspaceSettingsPatch({
         years: mergedYears,
         seeded: true,
-        nextOrderSeq: Math.max(1, nextNum),
+        nextOrderSeq: finalNextSeq,
       });
 
       const summaryText =
         mode === 'replace'
-          ? `Excel-დან იმპორტირებულია ${newRows.length} შეკვეთა (ჩანაცვლებით)`
-          : duplicateCount > 0
-            ? `Excel-დან დაემატა ${newRows.length} ახალი შეკვეთა (${duplicateCount} დუბლიკატი გამოტოვდა)`
-            : `Excel-დან იმპორტირებულია ${newRows.length} შეკვეთა (დამატებით)`;
+          ? `Excel-დან იმპორტირებულია ${orderedRows.length} შეკვეთა (ჩანაცვლებით)`
+          : mode === 'prepend'
+            ? duplicateCount > 0
+              ? `ბოლოში დაემატა ${orderedRows.length} ძველი შეკვეთა გადანომვრით (${duplicateCount} დუბლიკატი გამოტოვდა)`
+              : `ბოლოში დაემატა ${orderedRows.length} ძველი შეკვეთა გადანომვრით (#1–#${orderedRows.length})`
+            : duplicateCount > 0
+              ? `Excel-დან დაემატა ${orderedRows.length} ახალი შეკვეთა (${duplicateCount} დუბლიკატი გამოტოვდა)`
+              : `Excel-დან იმპორტირებულია ${orderedRows.length} შეკვეთა (დამატებით)`;
 
       await logActivity(summaryText, 0, 'orders');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'orders');
+    } finally {
+      setSeedingBusy(false);
+    }
+  };
+
+  const handleRollbackImportedOrders = async (targetIds: string[]) => {
+    if (!uid || !isRealAdmin || seedingBusy) return;
+    const safeYear = /^\d{4}$/.test(currentYear) ? currentYear : String(new Date().getFullYear());
+    setSeedingBusy(true);
+    try {
+      const targetIdSet = new Set(targetIds.filter((id) => typeof id === 'string' && id.trim().length > 0));
+      const allYearOrders = await fetchAllOrdersForYear(safeYear);
+      const toDelete = allYearOrders.filter((o) => !o.deletedAt && targetIdSet.has(o.id));
+      const deletedIdSet = new Set(toDelete.map((o) => o.id));
+      const remainingActive = allYearOrders
+        .filter((o) => !o.deletedAt && !deletedIdSet.has(o.id))
+        .sort((a, b) => {
+          const na = Number.isFinite(Number(a.orderNumber)) ? Number(a.orderNumber) : Number.MAX_SAFE_INTEGER;
+          const nb = Number.isFinite(Number(b.orderNumber)) ? Number(b.orderNumber) : Number.MAX_SAFE_INTEGER;
+          if (na !== nb) return na - nb;
+          const da = /^\d{4}-\d{2}-\d{2}$/.test(a.createdDate) ? a.createdDate : '9999-99-99';
+          const dbDate = /^\d{4}-\d{2}-\d{2}$/.test(b.createdDate) ? b.createdDate : '9999-99-99';
+          if (da !== dbDate) return da.localeCompare(dbDate);
+          return a.id.localeCompare(b.id);
+        });
+
+      const CHUNK_SIZE = 350;
+      for (let i = 0; i < toDelete.length; i += CHUNK_SIZE) {
+        const batch = writeBatch(db);
+        for (const ord of toDelete.slice(i, i + CHUNK_SIZE)) {
+          batch.delete(doc(db, 'orders', ord.id));
+        }
+        await batch.commit();
+      }
+
+      const renumberUpdates: Array<{ id: string; orderNumber: number }> = [];
+      remainingActive.forEach((ord, idx) => {
+        const nextOrderNumber = idx + 1;
+        if (Number(ord.orderNumber) !== nextOrderNumber) {
+          renumberUpdates.push({ id: ord.id, orderNumber: nextOrderNumber });
+        }
+      });
+
+      for (let i = 0; i < renumberUpdates.length; i += CHUNK_SIZE) {
+        const batch = writeBatch(db);
+        for (const upd of renumberUpdates.slice(i, i + CHUNK_SIZE)) {
+          batch.update(doc(db, 'orders', upd.id), {
+            orderNumber: clampNum(upd.orderNumber, 1, 10000000),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+
+      const nextSeq = remainingActive.length + 1;
+      await saveWorkspaceSettingsPatch({ nextOrderSeq: Math.max(1, nextSeq) });
+
+      const msg =
+        toDelete.length > 0
+          ? `წაიშალა ${toDelete.length} შეკვეთა · დარჩენილი ${remainingActive.length} გადაინომრა (#1–#${remainingActive.length})`
+          : `ნომრები გასწორდა (#1–#${remainingActive.length})`;
+      await logActivity(msg, 0, 'orders');
+      showToast(msg, 'success');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'orders');
     } finally {
@@ -4471,6 +4614,7 @@ export default function App() {
             onClearSpam={(spamList) => void handleClearSpamOrders(spamList)}
             onImportLocalStorage={() => void handleImportFromLocalStorage()}
             onImportExcelOrders={handleImportExcelOrders}
+            onRollbackImportedOrders={handleRollbackImportedOrders}
             onToast={showToast}
             seedingBusy={seedingBusy}
             hasMoreOrders={orders.length >= ordersPageLimit && ordersPageLimit < WORKSPACE_LIMITS.orders}
@@ -4484,7 +4628,7 @@ export default function App() {
         {activeTab === 'catalog' && allowedTabs.includes('catalog') && (
           <CatalogTab
             catalog={catalog}
-            canEdit={isEffectiveAdmin}
+            canEdit={isEffectiveAdmin || effectiveRole === 'accountant'}
             onSaveItem={handleSaveCatalogItem}
             onDeleteItem={handleDeleteCatalogItem}
             onSeedCatalog={handleSeedCatalogOnly}
@@ -4495,6 +4639,7 @@ export default function App() {
         {activeTab === 'summary' && allowedTabs.includes('summary') && (
           <SummaryTab
             currentYear={currentYear}
+            canEdit={isEffectiveAdmin}
             orders={summaryOrders}
             yearArchive={yearArchive}
             activeOrderCountInYear={currentYearOrders.length}

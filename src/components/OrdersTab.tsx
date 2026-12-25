@@ -22,6 +22,7 @@ import { isOrderSpam, type OrderDoc, type OrderFilterKey } from '../types';
 import { formatDateGeo, formatGel } from '../utils/format';
 import {
   parseOrdersExcelFile,
+  parseOrdersTsvText,
   partitionExcelOrderRows,
   type ParsedOrderRow,
 } from '../utils/excelImport';
@@ -220,7 +221,8 @@ interface OrdersTabProps {
   onRestoreFromSpam: (order: OrderDoc) => void;
   onClearSpam: (spamOrders: OrderDoc[]) => void;
   onImportLocalStorage: () => void;
-  onImportExcelOrders: (rows: ParsedOrderRow[], mode: 'add' | 'replace') => Promise<void>;
+  onImportExcelOrders: (rows: ParsedOrderRow[], mode: 'add' | 'prepend' | 'replace') => Promise<void>;
+  onRollbackImportedOrders?: (targetIds: string[]) => Promise<void>;
   onToast: (text: string, type?: 'info' | 'success' | 'warning') => void;
   seedingBusy: boolean;
   hasMoreOrders?: boolean;
@@ -246,6 +248,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   onClearSpam,
   onImportLocalStorage,
   onImportExcelOrders,
+  onRollbackImportedOrders,
   onToast,
   seedingBusy,
   hasMoreOrders = false,
@@ -262,9 +265,83 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   const [excelModalOpen, setExcelModalOpen] = useState(false);
   const [excelRows, setExcelRows] = useState<ParsedOrderRow[]>([]);
   const [excelFileName, setExcelFileName] = useState('');
+  const [excelPasteText, setExcelPasteText] = useState('');
+  const [excelPasteError, setExcelPasteError] = useState('');
   const [excelParsing, setExcelParsing] = useState(false);
-  const [excelMode, setExcelMode] = useState<'add' | 'replace'>('add');
+  const [excelMode, setExcelMode] = useState<'add' | 'prepend' | 'replace'>('add');
+  const [confirmRollback, setConfirmRollback] = useState<{
+    ids: string[];
+    label: string;
+    detail: string;
+    remainingCount: number;
+  } | null>(null);
+  const [expandedBatchKey, setExpandedBatchKey] = useState<string | null>(null);
+  const [manualRollbackOpen, setManualRollbackOpen] = useState(false);
+  const [rollbackFromNum, setRollbackFromNum] = useState('');
+  const [rollbackToNum, setRollbackToNum] = useState('');
+  const [rollbackBeforeDate, setRollbackBeforeDate] = useState('');
   const excelInputRef = useRef<HTMLInputElement | null>(null);
+  const allActiveOrdersRef = useRef(allActiveOrders);
+  allActiveOrdersRef.current = allActiveOrders;
+
+  const selectSmartExcelMode = (parsed: ParsedOrderRow[]) => {
+    const parsedDates = parsed
+      .map((r) => r.createdDate)
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
+    const existingDates = allActiveOrdersRef.current
+      .filter((o) => o.year === currentYear && /^\d{4}-\d{2}-\d{2}$/.test(o.createdDate))
+      .map((o) => o.createdDate)
+      .sort();
+    if (
+      parsedDates.length > 0 &&
+      existingDates.length > 0 &&
+      parsedDates[0] < existingDates[0]
+    ) {
+      setExcelMode('prepend');
+    } else {
+      setExcelMode('add');
+    }
+  };
+
+  const parsePastedText = (rawText: string, showToastOnFail: boolean) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      setExcelPasteError('');
+      if (showToastOnFail) {
+        onToast('ჯერ ჩასვით Excel-იდან ან Sheets-იდან კოპირებული ცხრილი', 'info');
+      }
+      return;
+    }
+    const parsed = parseOrdersTsvText(trimmed, currentYear);
+    if (parsed.length === 0) {
+      setExcelRows([]);
+      setExcelFileName('');
+      const msg = 'ჩასმულ ტექსტში შეკვეთების სტრიქონები ვერ ამოიცნო — დააკოპირეთ უშუალოდ Excel/Sheets ცხრილიდან';
+      setExcelPasteError(msg);
+      if (showToastOnFail) {
+        onToast('ჩასმულ ტექსტში შეკვეთების სტრიქონები ვერ ამოიცნო', 'warning');
+      }
+      return;
+    }
+    setExcelPasteError('');
+    setExcelFileName('ჩასმული ცხრილი (Ctrl+V)');
+    setExcelRows(parsed);
+    selectSmartExcelMode(parsed);
+  };
+
+  useEffect(() => {
+    if (!excelModalOpen) return;
+    if (!excelPasteText.trim()) {
+      setExcelPasteError('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      parsePastedText(excelPasteText, false);
+    }, 120);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [excelPasteText, currentYear, excelModalOpen]);
 
   const handleExcelFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -273,6 +350,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
     setExcelParsing(true);
     setExcelFileName(file.name);
+    setExcelPasteText('');
+    setExcelPasteError('');
     try {
       const parsed = await parseOrdersExcelFile(file, currentYear);
       if (parsed.length === 0) {
@@ -283,6 +362,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         );
       } else {
         setExcelRows(parsed);
+        selectSmartExcelMode(parsed);
       }
     } catch (err) {
       console.error('Orders Excel parse failed:', err);
@@ -293,15 +373,183 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     }
   };
 
+  const handleParsePastedOrders = () => {
+    parsePastedText(excelPasteText, true);
+  };
+
   const excelDedup = useMemo(
     () => partitionExcelOrderRows(excelRows, allActiveOrders, currentYear),
     [excelRows, allActiveOrders, currentYear]
   );
 
+  const excelSummary = useMemo(() => {
+    const GEO_MONTHS = [
+      'იანვარი',
+      'თებერვალი',
+      'მარტი',
+      'აპრილი',
+      'მაისი',
+      'ივნისი',
+      'ივლისი',
+      'აგვისტო',
+      'სექტემბერი',
+      'ოქტომბერი',
+      'ნოემბერი',
+      'დეკემბერი',
+    ];
+    const rowsToCount = excelMode === 'replace' ? excelRows : excelDedup.newRows;
+    const monthCounts = new Map<string, number>();
+    let totalCnc = 0;
+    let invoiceCount = 0;
+    let completedCount = 0;
+
+    for (const r of rowsToCount) {
+      const m = r.createdDate.match(/^\d{4}-(\d{2})-/);
+      const label = m ? GEO_MONTHS[Math.max(0, Math.min(11, Number(m[1]) - 1))] : r.year;
+      monthCounts.set(label, (monthCounts.get(label) || 0) + 1);
+      totalCnc += Number(r.cncCost) || 0;
+      if (r.needsInvoice) invoiceCount += 1;
+      if (r.completed) completedCount += 1;
+    }
+
+    return {
+      monthText: Array.from(monthCounts.entries())
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(' · '),
+      totalCnc: Number(totalCnc.toFixed(2)),
+      invoiceCount,
+      completedCount,
+    };
+  }, [excelMode, excelRows, excelDedup.newRows]);
+
+  const importRollbackInfo = useMemo(() => {
+    const yearActive = allActiveOrders.filter((o) => o.year === currentYear && !o.deletedAt);
+    const isExcelId = (id: string) =>
+      typeof id === 'string' && (id.startsWith('ord_xls') || id.includes('_ord_xls_'));
+    const imported = yearActive
+      .filter((o) => isExcelId(o.id))
+      .map((o) => ({
+        order: o,
+        ms: o.createdAt?.toMillis?.() ?? 0,
+      }))
+      .sort((a, b) => b.ms - a.ms);
+
+    const batches: Array<{
+      key: string;
+      orders: OrderDoc[];
+      createdMs: number;
+      minNum: number;
+      maxNum: number;
+      minDate: string;
+      maxDate: string;
+      totalCnc: number;
+    }> = [];
+
+    const GROUP_WINDOW_MS = 10 * 60 * 1000;
+    for (const entry of imported) {
+      const last = batches[batches.length - 1];
+      if (last && entry.ms > 0 && last.createdMs > 0 && Math.abs(last.createdMs - entry.ms) <= GROUP_WINDOW_MS) {
+        last.orders.push(entry.order);
+      } else {
+        batches.push({
+          key: `${entry.order.id}-${entry.ms}`,
+          orders: [entry.order],
+          createdMs: entry.ms,
+          minNum: 0,
+          maxNum: 0,
+          minDate: '',
+          maxDate: '',
+          totalCnc: 0,
+        });
+      }
+    }
+
+    for (const b of batches) {
+      b.orders.sort((a, z) => (Number(a.orderNumber) || 0) - (Number(z.orderNumber) || 0));
+      const nums = b.orders
+        .map((o) => Number(o.orderNumber))
+        .filter((n) => Number.isFinite(n) && n >= 1)
+        .sort((a, z) => a - z);
+      const dates = b.orders
+        .map((o) => o.createdDate)
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+        .sort();
+      b.minNum = nums[0] ?? 0;
+      b.maxNum = nums[nums.length - 1] ?? 0;
+      b.minDate = dates[0] ?? '';
+      b.maxDate = dates[dates.length - 1] ?? '';
+      b.totalCnc = Number(b.orders.reduce((s, o) => s + (Number(o.cncCost) || 0), 0).toFixed(2));
+    }
+
+    const nums = yearActive
+      .map((o) => Number(o.orderNumber))
+      .filter((n) => Number.isFinite(n) && n >= 1)
+      .sort((a, z) => a - z);
+    const hasNumberGap =
+      yearActive.length > 0 &&
+      (nums.length !== yearActive.length || nums[0] !== 1 || nums[nums.length - 1] !== yearActive.length);
+
+    return {
+      batches: batches.slice(0, 5),
+      yearActive,
+      yearActiveCount: yearActive.length,
+      hasNumberGap,
+    };
+  }, [allActiveOrders, currentYear]);
+
+  const manualRollbackMatch = useMemo(() => {
+    const fromVal = rollbackFromNum.trim() ? Number(rollbackFromNum.trim()) : null;
+    const toVal = rollbackToNum.trim() ? Number(rollbackToNum.trim()) : null;
+    const cutoff = /^\d{4}-\d{2}-\d{2}$/.test(rollbackBeforeDate.trim())
+      ? rollbackBeforeDate.trim()
+      : '';
+    const hasFilter =
+      (fromVal !== null && Number.isFinite(fromVal)) ||
+      (toVal !== null && Number.isFinite(toVal)) ||
+      cutoff !== '';
+    if (!hasFilter) {
+      return { hasFilter: false, orders: [] as OrderDoc[], minNum: 0, maxNum: 0, minDate: '', maxDate: '', totalCnc: 0 };
+    }
+    const matched = importRollbackInfo.yearActive
+      .filter((o) => {
+        const num = Number(o.orderNumber);
+        if (fromVal !== null && Number.isFinite(fromVal) && (!Number.isFinite(num) || num < fromVal)) {
+          return false;
+        }
+        if (toVal !== null && Number.isFinite(toVal) && (!Number.isFinite(num) || num > toVal)) {
+          return false;
+        }
+        if (cutoff && (!/^\d{4}-\d{2}-\d{2}$/.test(o.createdDate) || o.createdDate >= cutoff)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (Number(a.orderNumber) || 0) - (Number(b.orderNumber) || 0));
+
+    const nums = matched
+      .map((o) => Number(o.orderNumber))
+      .filter((n) => Number.isFinite(n) && n >= 1)
+      .sort((a, z) => a - z);
+    const dates = matched
+      .map((o) => o.createdDate)
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
+    const totalCnc = Number(matched.reduce((s, o) => s + (Number(o.cncCost) || 0), 0).toFixed(2));
+    return {
+      hasFilter: true,
+      orders: matched,
+      minNum: nums[0] ?? 0,
+      maxNum: nums[nums.length - 1] ?? 0,
+      minDate: dates[0] ?? '',
+      maxDate: dates[dates.length - 1] ?? '',
+      totalCnc,
+    };
+  }, [importRollbackInfo.yearActive, rollbackFromNum, rollbackToNum, rollbackBeforeDate]);
+
   const handleConfirmExcelImport = async () => {
     if (excelRows.length === 0 || seedingBusy) return;
-    if (excelMode === 'add' && excelDedup.newRows.length === 0) {
-      onToast('ატვირთულ ფაილში ყველა შეკვეთა უკვე ბაზაშია', 'info');
+    if ((excelMode === 'add' || excelMode === 'prepend') && excelDedup.newRows.length === 0) {
+      onToast('მონაცემებში ყველა შეკვეთა უკვე ბაზაშია', 'info');
       return;
     }
     try {
@@ -309,6 +557,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       setExcelModalOpen(false);
       setExcelRows([]);
       setExcelFileName('');
+      setExcelPasteText('');
+      setExcelPasteError('');
     } catch (err) {
       console.error('Orders Excel import failed:', err);
       onToast('შეკვეთების იმპორტი ვერ მოხერხდა', 'warning');
@@ -1033,10 +1283,10 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         <DialogContent className="sm:max-w-[720px] max-h-[90vh] overflow-y-auto p-0 gap-0">
           <DialogHeader className="px-6 pt-5 pb-4 border-b border-border">
             <DialogTitle className="text-base font-semibold">
-              შეკვეთების იმპორტი Excel-იდან
+              შეკვეთების იმპორტი Excel / ცხრილიდან
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              აირჩიეთ `.xlsx`, `.xls` ან `.csv` ფაილი („სახელი გვარი“, „ფილა“, „რაოდენობა“, „CNC“, „სულ ჯამი“).
+              ატვირთეთ `.xlsx`, `.xls`, `.csv` ფაილი ან პირდაპირ ჩასვით Excel / Google Sheets-იდან კოპირებული რიგები.
             </DialogDescription>
           </DialogHeader>
 
@@ -1062,14 +1312,14 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                     {excelParsing
                       ? 'მიმდინარეობს ფაილის წაკითხვა...'
                       : excelRows.length > 0
-                        ? excelMode === 'add'
+                        ? excelMode !== 'replace'
                           ? `ამოცნობილია ${excelRows.length} შეკვეთა · ახალი: ${excelDedup.newRows.length}${
                               excelDedup.duplicateCount > 0
                                 ? ` · უკვე ბაზაშია: ${excelDedup.duplicateCount}`
                                 : ''
                             }`
                           : `ამოცნობილია ${excelRows.length} შეკვეთა`
-                        : 'აირჩიეთ Excel ფაილი შეკვეთების ცხრილით'}
+                        : 'აირჩიეთ Excel ფაილი ან ქვემოთ ჩასვით კოპირებული ტექსტი'}
                   </div>
                 </div>
               </div>
@@ -1086,11 +1336,91 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
               </Button>
             </div>
 
+            <div className="rounded-lg border border-border bg-background p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="excel-paste-textarea"
+                  className="text-xs font-medium text-foreground"
+                >
+                  კოპირებული ცხრილის ჩასმა (Ctrl+V)
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {(excelPasteText || excelRows.length > 0) && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setExcelPasteText('');
+                        setExcelPasteError('');
+                        setExcelRows([]);
+                        setExcelFileName('');
+                      }}
+                      className="h-7 px-2 text-[11px] text-muted-foreground"
+                    >
+                      გასუფთავება
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!excelPasteText.trim() || excelParsing}
+                    onClick={handleParsePastedOrders}
+                    className="h-7 px-3 text-[11px] font-medium"
+                  >
+                    წაკითხვა
+                  </Button>
+                </div>
+              </div>
+              <textarea
+                id="excel-paste-textarea"
+                value={excelPasteText}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setExcelPasteText(nextVal);
+                  if (!nextVal.trim() && excelFileName === 'ჩასმული ცხრილი (Ctrl+V)') {
+                    setExcelRows([]);
+                    setExcelFileName('');
+                  }
+                }}
+                rows={4}
+                placeholder="ჩასვით Excel-იდან ან Google Sheets-იდან დაკოპირებული სტრიქონები (ავტომატურად წაიკითხება)..."
+                className="w-full rounded-md border border-input bg-muted/40 px-2.5 py-2 text-[11px] font-mono text-foreground placeholder:text-muted-foreground placeholder:font-sans focus:outline-none focus:ring-1 focus:ring-ring resize-y"
+              />
+              {excelPasteError && (
+                <p className="text-[11px] text-destructive">{excelPasteError}</p>
+              )}
+            </div>
+
             {excelRows.length > 0 && (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <label
-                    className={`rounded-lg border p-3 cursor-pointer text-xs transition-colors ${
+                    className={`rounded-lg border p-2.5 cursor-pointer text-xs transition-colors ${
+                      excelMode === 'prepend'
+                        ? 'border-primary surface-primary-subtle'
+                        : 'border-border hover:bg-muted'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="excel-orders-mode"
+                      value="prepend"
+                      checked={excelMode === 'prepend'}
+                      onChange={() => setExcelMode('prepend')}
+                      className="sr-only"
+                    />
+                    <span className="font-semibold text-foreground block">
+                      ბოლოში დამატება (გადანომვრით)
+                    </span>
+                    <span className="text-[11px] text-muted-foreground mt-0.5 block leading-snug">
+                      ძველი თვეები ჩაემატება ბოლოში თარიღით (#1–#{excelDedup.newRows.length}), არსებულები კი ზემოთ გადაინომრება.
+                    </span>
+                  </label>
+
+                  <label
+                    className={`rounded-lg border p-2.5 cursor-pointer text-xs transition-colors ${
                       excelMode === 'add'
                         ? 'border-primary surface-primary-subtle'
                         : 'border-border hover:bg-muted'
@@ -1105,15 +1435,15 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       className="sr-only"
                     />
                     <span className="font-semibold text-foreground block">
-                      მხოლოდ ახლების დამატება
+                      თავში დამატება (ახალი)
                     </span>
-                    <span className="text-[11px] text-muted-foreground mt-0.5 block">
-                      უკვე ატვირთული შეკვეთები გამოტოვდება ({excelDedup.duplicateCount}), დაემატება მხოლოდ ახალი ({excelDedup.newRows.length}).
+                    <span className="text-[11px] text-muted-foreground mt-0.5 block leading-snug">
+                      დუბლიკატები გამოტოვდება ({excelDedup.duplicateCount}), დაემატება ახლები ({excelDedup.newRows.length}) სიის თავში.
                     </span>
                   </label>
 
                   <label
-                    className={`rounded-lg border p-3 cursor-pointer text-xs transition-colors ${
+                    className={`rounded-lg border p-2.5 cursor-pointer text-xs transition-colors ${
                       excelMode === 'replace'
                         ? 'border-primary surface-primary-subtle'
                         : 'border-border hover:bg-muted'
@@ -1130,13 +1460,24 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                     <span className="font-semibold text-foreground block">
                       შესაბამისი წლის ჩანაცვლება
                     </span>
-                    <span className="text-[11px] text-muted-foreground mt-0.5 block">
-                      წაიშლება შესაბამისი წლის ძველი შეკვეთები და ჩაიწერება Excel-ის სია.
+                    <span className="text-[11px] text-muted-foreground mt-0.5 block leading-snug">
+                      წაიშლება შესაბამისი წლის ძველი შეკვეთები და ჩაიწერება ეს სია.
                     </span>
                   </label>
                 </div>
 
-                <div className="max-h-64 overflow-y-auto rounded-lg border border-border">
+                <div className="rounded-md border border-border bg-muted/50 px-3 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px]">
+                  <span className="text-foreground font-medium">
+                    {excelSummary.monthText || 'თვეების მიხედვით: —'}
+                  </span>
+                  <span className="text-muted-foreground tabular-nums">
+                    CNC ჯამი: <strong className="text-foreground">{formatGel(excelSummary.totalCnc)}</strong>
+                    {' · '}შესრულებული: {excelSummary.completedCount}
+                    {excelSummary.invoiceCount > 0 ? ` · ინვოისი: ${excelSummary.invoiceCount}` : ''}
+                  </span>
+                </div>
+
+                <div className="max-h-60 overflow-y-auto rounded-lg border border-border">
                   <Table>
                     <TableHeader>
                       <TableRow className="bg-muted hover:bg-muted border-b border-border">
@@ -1147,9 +1488,9 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {excelRows.slice(0, 150).map((row, idx) => {
+                      {excelRows.slice(0, 200).map((row, idx) => {
                         const isDuplicate =
-                          excelMode === 'add' && excelDedup.duplicateIndexes.has(idx);
+                          excelMode !== 'replace' && excelDedup.duplicateIndexes.has(idx);
                         return (
                           <TableRow
                             key={`${row.clientName}-${idx}`}
@@ -1157,6 +1498,13 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                           >
                             <TableCell className="py-1.5 px-3 text-xs font-medium text-foreground">
                               <span>{row.clientName}</span>
+                              {(row.completed || row.needsInvoice) && (
+                                <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">
+                                  {row.completed ? '✓' : ''}
+                                  {row.completed && row.needsInvoice ? ' ' : ''}
+                                  {row.needsInvoice ? 'ინვ' : ''}
+                                </span>
+                              )}
                               {isDuplicate && (
                                 <span className="block text-[10px] font-normal text-muted-foreground">
                                   უკვე ბაზაშია (გამოტოვდება)
@@ -1164,7 +1512,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                               )}
                             </TableCell>
                             <TableCell className="py-1.5 px-3 text-xs text-muted-foreground">
-                              {row.items.map((it) => `${it.name} × ${it.qty}`).join(', ')}
+                              {row.items.map((it) => `${it.name}${it.qty > 0 ? ` × ${it.qty}` : ''}`).join(', ')}
                             </TableCell>
                             <TableCell className="py-1.5 px-3 text-xs text-right tabular-nums">
                               {formatGel(row.cncCost)} / {formatGel(row.totalCost)}
@@ -1180,6 +1528,270 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                 </div>
               </>
             )}
+
+            {isAdmin &&
+              onRollbackImportedOrders &&
+              excelRows.length === 0 &&
+              importRollbackInfo.yearActiveCount > 0 && (
+                <div className="rounded-lg border border-border bg-muted/40 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">
+                      იმპორტირებული ძველი შეკვეთების წაშლა და გადანომვრა ({currentYear})
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={seedingBusy}
+                        onClick={() => setManualRollbackOpen((prev) => !prev)}
+                        className="h-7 px-2.5 text-[11px] font-medium bg-card"
+                      >
+                        {manualRollbackOpen ? 'ხელით არჩევის დამალვა' : 'ხელით არჩევა (# / თარიღით)'}
+                      </Button>
+                      {importRollbackInfo.hasNumberGap && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={seedingBusy}
+                          onClick={() =>
+                            setConfirmRollback({
+                              ids: [],
+                              label: 'მხოლოდ ნომრების გასწორება',
+                              detail: `არსებული ${importRollbackInfo.yearActiveCount} შეკვეთა გადაინომრება #1–#${importRollbackInfo.yearActiveCount}-ზე (არაფერი წაიშლება).`,
+                              remainingCount: importRollbackInfo.yearActiveCount,
+                            })
+                          }
+                          className="h-7 px-2.5 text-[11px] font-medium bg-card"
+                        >
+                          ნომრების გასწორება (#1-დან)
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {importRollbackInfo.batches.length > 0 && (
+                    <div className="space-y-1.5">
+                      {importRollbackInfo.batches.map((b) => {
+                        const timeLabel = b.createdMs
+                          ? new Date(b.createdMs).toLocaleString('ka-GE', {
+                              month: '2-digit',
+                              day: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : 'ძველი იმპორტი';
+                        const numLabel =
+                          b.minNum > 0 ? `#${b.minNum}–#${b.maxNum}` : '';
+                        const dateLabel =
+                          b.minDate && b.maxDate
+                            ? `${formatDateGeo(b.minDate)} – ${formatDateGeo(b.maxDate)}`
+                            : '';
+                        const remainingCount = Math.max(
+                          0,
+                          importRollbackInfo.yearActiveCount - b.orders.length
+                        );
+                        const isExpanded = expandedBatchKey === b.key;
+                        return (
+                          <div
+                            key={b.key}
+                            className="rounded-md border border-border bg-card px-2.5 py-2 space-y-1.5"
+                          >
+                            <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+                              <div className="min-w-0 text-[11px]">
+                                <div className="font-semibold text-foreground tabular-nums">
+                                  {b.orders.length} შეკვეთა
+                                  {numLabel ? ` · ${numLabel}` : ''}
+                                  {' · '}CNC: {formatGel(b.totalCnc)}
+                                </div>
+                                <div className="text-muted-foreground tabular-nums">
+                                  {dateLabel ? `${dateLabel} · ` : ''}
+                                  დაემატა: {timeLabel}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() =>
+                                    setExpandedBatchKey((prev) => (prev === b.key ? null : b.key))
+                                  }
+                                  className="h-7 px-2 text-[11px] font-medium"
+                                >
+                                  {isExpanded ? 'დამალვა' : 'სიის ნახვა'}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="destructive"
+                                  size="sm"
+                                  disabled={seedingBusy}
+                                  onClick={() =>
+                                    setConfirmRollback({
+                                      ids: b.orders.map((o) => o.id),
+                                      label: `${b.orders.length} შეკვეთის წაშლა და გადანომვრა`,
+                                      detail: `სამუდამოდ წაიშლება ${b.orders.length} იმპორტირებული შეკვეთა (${numLabel || dateLabel}), ხოლო დარჩენილი ${remainingCount} შეკვეთა გადაინომრება #1–#${remainingCount}-ზე.`,
+                                      remainingCount,
+                                    })
+                                  }
+                                  className="h-7 px-2.5 text-[11px] font-medium gap-1"
+                                >
+                                  <Trash2 className="size-3" />
+                                  <span>წაშლა და გადანომვრა</span>
+                                </Button>
+                              </div>
+                            </div>
+                            {isExpanded && (
+                              <div className="max-h-36 overflow-y-auto rounded border border-border bg-muted/40 divide-y divide-border text-[11px]">
+                                {b.orders.slice(0, 40).map((ord) => (
+                                  <div
+                                    key={ord.id}
+                                    className="px-2 py-1 flex items-center justify-between gap-2 tabular-nums"
+                                  >
+                                    <span className="truncate text-foreground">
+                                      <strong className="mr-1.5">#{ord.orderNumber}</strong>
+                                      {ord.clientName}
+                                    </span>
+                                    <span className="shrink-0 text-muted-foreground">
+                                      {formatDateGeo(ord.createdDate)} · {formatGel(ord.cncCost)}
+                                    </span>
+                                  </div>
+                                ))}
+                                {b.orders.length > 40 && (
+                                  <div className="px-2 py-1 text-center text-muted-foreground">
+                                    ... და კიდევ {b.orders.length - 40} შეკვეთა
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {importRollbackInfo.batches.length === 0 && !manualRollbackOpen && (
+                    <p className="text-[11px] text-muted-foreground">
+                      ავტომატურად იმპორტირებული პაკეტი არ მოიძებნა. ძველი თვეების შეკვეთების წასაშლელად დააჭირეთ „ხელით არჩევა (# / თარიღით)“.
+                    </p>
+                  )}
+
+                  {manualRollbackOpen && (
+                    <div className="rounded-md border border-border bg-card p-2.5 space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-medium text-muted-foreground block">
+                            №-დან (მაგ. 1)
+                          </label>
+                          <Input
+                            type="number"
+                            min={1}
+                            value={rollbackFromNum}
+                            onChange={(e) => setRollbackFromNum(e.target.value)}
+                            placeholder="1"
+                            className="h-8 text-xs tabular-nums"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-medium text-muted-foreground block">
+                            №-მდე (მაგ. 120)
+                          </label>
+                          <Input
+                            type="number"
+                            min={1}
+                            value={rollbackToNum}
+                            onChange={(e) => setRollbackToNum(e.target.value)}
+                            placeholder=""
+                            className="h-8 text-xs tabular-nums"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[10px] font-medium text-muted-foreground block">
+                            თარიღამდე (არ ჩათვლით)
+                          </label>
+                          <Input
+                            type="date"
+                            value={rollbackBeforeDate}
+                            onChange={(e) => setRollbackBeforeDate(e.target.value)}
+                            className="h-8 text-xs tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      {manualRollbackMatch.hasFilter && (
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span className="text-foreground font-medium tabular-nums">
+                              მოიძებნა: {manualRollbackMatch.orders.length} შეკვეთა
+                              {manualRollbackMatch.minNum > 0
+                                ? ` · #${manualRollbackMatch.minNum}–#${manualRollbackMatch.maxNum}`
+                                : ''}
+                              {manualRollbackMatch.minDate
+                                ? ` · ${formatDateGeo(manualRollbackMatch.minDate)}–${formatDateGeo(manualRollbackMatch.maxDate)}`
+                                : ''}
+                              {manualRollbackMatch.orders.length > 0
+                                ? ` · CNC: ${formatGel(manualRollbackMatch.totalCnc)}`
+                                : ''}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              size="sm"
+                              disabled={seedingBusy || manualRollbackMatch.orders.length === 0}
+                              onClick={() => {
+                                const count = manualRollbackMatch.orders.length;
+                                const remainingCount = Math.max(
+                                  0,
+                                  importRollbackInfo.yearActiveCount - count
+                                );
+                                const numLabel =
+                                  manualRollbackMatch.minNum > 0
+                                    ? `#${manualRollbackMatch.minNum}–#${manualRollbackMatch.maxNum}`
+                                    : '';
+                                setConfirmRollback({
+                                  ids: manualRollbackMatch.orders.map((o) => o.id),
+                                  label: `${count} შეკვეთის წაშლა და გადანომვრა`,
+                                  detail: `სამუდამოდ წაიშლება არჩეული ${count} შეკვეთა (${numLabel}), ხოლო დარჩენილი ${remainingCount} შეკვეთა გადაინომრება #1–#${remainingCount}-ზე.`,
+                                  remainingCount,
+                                });
+                              }}
+                              className="h-7 px-2.5 text-[11px] font-medium gap-1"
+                            >
+                              <Trash2 className="size-3" />
+                              <span>არჩეულის წაშლა ({manualRollbackMatch.orders.length})</span>
+                            </Button>
+                          </div>
+
+                          {manualRollbackMatch.orders.length > 0 && (
+                            <div className="max-h-36 overflow-y-auto rounded border border-border bg-muted/40 divide-y divide-border text-[11px]">
+                              {manualRollbackMatch.orders.slice(0, 40).map((ord) => (
+                                <div
+                                  key={ord.id}
+                                  className="px-2 py-1 flex items-center justify-between gap-2 tabular-nums"
+                                >
+                                  <span className="truncate text-foreground">
+                                    <strong className="mr-1.5">#{ord.orderNumber}</strong>
+                                    {ord.clientName}
+                                  </span>
+                                  <span className="shrink-0 text-muted-foreground">
+                                    {formatDateGeo(ord.createdDate)} · {formatGel(ord.cncCost)}
+                                  </span>
+                                </div>
+                              ))}
+                              {manualRollbackMatch.orders.length > 40 && (
+                                <div className="px-2 py-1 text-center text-muted-foreground">
+                                  ... და კიდევ {manualRollbackMatch.orders.length - 40} შეკვეთა
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
           </div>
 
           <DialogFooter className="mx-0 mb-0 px-6 py-3.5 border-t border-border bg-muted">
@@ -1197,20 +1809,66 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                 excelRows.length === 0 ||
                 seedingBusy ||
                 excelParsing ||
-                (excelMode === 'add' && excelDedup.newRows.length === 0)
+                (excelMode !== 'replace' && excelDedup.newRows.length === 0)
               }
               onClick={() => void handleConfirmExcelImport()}
               className="h-9 px-5 text-sm font-medium"
             >
               {seedingBusy
                 ? 'იტვირთება...'
-                : excelMode === 'add'
-                  ? `დამატება (${excelDedup.newRows.length} ახალი)`
-                  : `ბაზაში გადატანა (${excelRows.length})`}
+                : excelMode === 'prepend'
+                  ? `ბოლოში დამატება (${excelDedup.newRows.length})`
+                  : excelMode === 'add'
+                    ? `დამატება (${excelDedup.newRows.length} ახალი)`
+                    : `ბაზაში გადატანა (${excelRows.length})`}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Confirm Import Rollback & Renumber Dialog */}
+      <AlertDialog
+        open={!!confirmRollback}
+        onOpenChange={(open) => {
+          if (!open) setConfirmRollback(null);
+        }}
+      >
+        <AlertDialogContent className="sm:max-w-md p-5">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-base font-semibold">
+              {confirmRollback?.label}
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-sm leading-relaxed">
+              {confirmRollback?.detail}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="mt-2 gap-2">
+            <AlertDialogCancel className="h-9 px-4 text-sm">გაუქმება</AlertDialogCancel>
+            <AlertDialogAction
+              variant={confirmRollback && confirmRollback.ids.length > 0 ? 'destructive' : 'default'}
+              onClick={() => {
+                const target = confirmRollback;
+                setConfirmRollback(null);
+                if (target && onRollbackImportedOrders) {
+                  void onRollbackImportedOrders(target.ids).then(() => {
+                    setExcelModalOpen(false);
+                    setExpandedBatchKey(null);
+                    setManualRollbackOpen(false);
+                    setRollbackFromNum('');
+                    setRollbackToNum('');
+                    setRollbackBeforeDate('');
+                  });
+                }
+              }}
+              className="h-9 px-4 text-sm font-medium"
+            >
+              {confirmRollback && confirmRollback.ids.length > 0
+                ? 'წაშლა და გადანომვრა'
+                : 'ნომრების გასწორება'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Safe Delete Confirmation Dialog */}
       <AlertDialog

@@ -44,6 +44,7 @@ export type RatePatch = {
 
 interface SummaryTabProps {
   currentYear: string;
+  canEdit?: boolean;
   orders: OrderDoc[];
   yearArchive: YearArchiveDoc | null;
   activeOrderCountInYear: number;
@@ -96,6 +97,7 @@ function getMetricsGridClass(cardCount: number): string {
 
 export const SummaryTab: React.FC<SummaryTabProps> = ({
   currentYear,
+  canEdit = true,
   orders,
   yearArchive,
   activeOrderCountInYear,
@@ -230,6 +232,7 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
   }, [completedOrders, yearArchive, activeRates, isCurrentCalendarYear]);
 
   const commitPercent = (slot: SummaryRateConfig, draft: string) => {
+    if (!canEdit) return;
     const clean = clampNum(Number(draft), 0, 100);
     setPercentDrafts((prev) => ({ ...prev, [slot.slot]: String(clean) }));
     if (clean !== slot.percent) {
@@ -242,6 +245,7 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
   };
 
   const commitLabel = (slot: SummaryRateConfig, draft: string) => {
+    if (!canEdit) return;
     const clean = clampStr(draft, 40).trim();
     const currentStored = slot.label === slot.defaultLabel ? '' : slot.label;
     if (clean !== currentStored) {
@@ -255,7 +259,7 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
   };
 
   const handleAddRateSlot = () => {
-    if (!nextDisabledSlot || nextDisabledSlot.slot < 3) return;
+    if (!canEdit || !nextDisabledSlot || nextDisabledSlot.slot < 3) return;
     const slotNum = nextDisabledSlot.slot as 3 | 4 | 5;
     void onUpdateRateSettings(
       {
@@ -269,7 +273,7 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
   };
 
   const handleRemoveRateSlot = (slot: SummaryRateConfig) => {
-    if (slot.slot < 3) return;
+    if (!canEdit || slot.slot < 3) return;
     const slotNum = slot.slot as 3 | 4 | 5;
     void onUpdateRateSettings(
       { [getEnabledFieldKey(slotNum)]: false },
@@ -290,6 +294,11 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
           <span className="text-xs font-medium text-muted-foreground tabular-nums">
             {currentYear} წელი
           </span>
+          {!canEdit && (
+            <span className="text-[11px] font-medium text-muted-foreground">
+              · მხოლოდ ნახვის რეჟიმი
+            </span>
+          )}
         </div>
         <p className="text-xs text-muted-foreground mt-0.5">
           {subPage === 'monthly' ? (
@@ -345,7 +354,27 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
           <>
             {activeRates.map((slot) => {
               const color = RATE_COLORS[slot.slot];
-              const isRemovable = slot.slot >= 3;
+              const isRemovable = canEdit && slot.slot >= 3;
+              if (!canEdit) {
+                return (
+                  <div
+                    key={slot.slot}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 shrink-0"
+                  >
+                    <span
+                      className="size-2 rounded-full shrink-0"
+                      style={{ backgroundColor: color }}
+                    />
+                    <span className="text-xs font-medium text-foreground whitespace-nowrap">
+                      {slot.label}
+                    </span>
+                    <span className="h-3.5 w-px bg-border shrink-0" />
+                    <span className="text-xs font-medium text-foreground tabular-nums">
+                      {slot.percent}%
+                    </span>
+                  </div>
+                );
+              }
               return (
                 <div
                   key={slot.slot}
@@ -410,7 +439,7 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
               );
             })}
 
-            {nextDisabledSlot && (
+            {canEdit && nextDisabledSlot && (
               <button
                 type="button"
                 onClick={handleAddRateSlot}
@@ -473,7 +502,7 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
                 <Download className="size-3.5" />
                 <span>{exporting ? 'იტვირთება...' : 'Excel ექსპორტი'}</span>
               </Button>
-              {(activeOrderCountInYear > 0 || hasMoreOrdersInYear) && (
+              {canEdit && (activeOrderCountInYear > 0 || hasMoreOrdersInYear) && (
                 <Button
                   type="button"
                   variant="destructive"

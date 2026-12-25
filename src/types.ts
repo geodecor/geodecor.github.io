@@ -298,15 +298,15 @@ export const ROLE_META: Record<
   operator: {
     label: 'CNC ოპერატორი',
     avatar: 'ო',
-    description: 'შეკვეთები და მარაგი',
-    allowedTabs: ['orders', 'inventory'],
+    description: 'შეკვეთები, მარაგი, კატალოგი და შეჯამება (ნახვა)',
+    allowedTabs: ['orders', 'catalog', 'summary', 'inventory'],
     defaultOrderFilter: 'all',
   },
   accountant: {
     label: 'ბუღალტერი',
     avatar: 'ბ',
-    description: 'მხოლოდ შეკვეთები',
-    allowedTabs: ['orders'],
+    description: 'შეკვეთები და ფასების კატალოგი',
+    allowedTabs: ['orders', 'catalog'],
     defaultOrderFilter: 'all',
   },
 };
