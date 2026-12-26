@@ -411,6 +411,135 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCncStickerCategory(val) {
+      return val is string && val.size() <= 20 && (
+        val == 'facades' ||
+        val == 'fluted' ||
+        val == 'glass_facades' ||
+        val == 'doors' ||
+        val == 'handles'
+      );
+    }
+
+    function isValidCncDrawingElement(el) {
+      return el is map
+        && el.keys().hasAll(['id', 'type', 'layer', 'x1', 'y1', 'x2', 'y2', 'text', 'points'])
+        && el.keys().hasOnly(['id', 'type', 'layer', 'x1', 'y1', 'x2', 'y2', 'text', 'points'])
+        && el.id is string && el.id.size() >= 1 && el.id.size() <= 64
+        && el.type is string && el.type.size() <= 20
+        && el.layer is string && el.layer.size() <= 20
+        && el.x1 is number && el.x1 >= -10000 && el.x1 <= 10000
+        && el.y1 is number && el.y1 >= -10000 && el.y1 <= 10000
+        && el.x2 is number && el.x2 >= -10000 && el.x2 <= 10000
+        && el.y2 is number && el.y2 >= -10000 && el.y2 <= 10000
+        && el.text is string && el.text.size() <= 160
+        && el.points is list && el.points.size() <= 80;
+    }
+
+    function isValidCncSticker(data) {
+      return data.keys().hasAll(['workspaceId', 'name', 'category', 'elements', 'widthMm', 'heightMm', 'createdBy', 'createdAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'name', 'category', 'elements', 'widthMm', 'heightMm', 'overridesId', 'createdBy', 'createdAtMs', 'createdAt', 'updatedAt'])
+        && isValidWorkspaceId(data.workspaceId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidCncStickerCategory(data.category)
+        && data.elements is list && data.elements.size() <= 120
+        && (data.elements.size() == 0 || isValidCncDrawingElement(data.elements[0]))
+        && data.widthMm is number && data.widthMm >= 100 && data.widthMm <= 6000
+        && data.heightMm is number && data.heightMm >= 100 && data.heightMm <= 6000
+        && (!('overridesId' in data) || (data.overridesId is string && data.overridesId.size() <= 128))
+        && isValidId(data.createdBy)
+        && data.createdAtMs is number && data.createdAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCncStickerMeta(data) {
+      return data.keys().hasAll(['workspaceId', 'categoryOverrides', 'fieldOverrides', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'categoryOverrides', 'fieldOverrides', 'updatedBy', 'updatedAt'])
+        && isValidWorkspaceId(data.workspaceId)
+        && data.categoryOverrides is map && data.categoryOverrides.size() <= 200
+        && data.fieldOverrides is map && data.fieldOverrides.size() <= 200
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCncMachiningType(val) {
+      return val is string && val.size() <= 24 && (
+        val == 'contour' ||
+        val == 'milling_3d' ||
+        val == 'engraving' ||
+        val == 'pocket' ||
+        val == 'lattice' ||
+        val == 'combined'
+      );
+    }
+
+    function isValidCncPriority(val) {
+      return val is string && val.size() <= 20 && (
+        val == 'standard' || val == 'urgent' || val == 'scheduled'
+      );
+    }
+
+    function isValidCncStatus(val) {
+      return val is string && val.size() <= 24 && (
+        val == 'new' || val == 'review' || val == 'in_production' || val == 'completed' || val == 'cancelled'
+      );
+    }
+
+    function isValidCncOrder(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'orderNumber', 'ownerId', 'ownerEmail',
+          'customerName', 'customerPhone', 'customerEmail',
+          'material', 'thicknessMm', 'sheetWidthMm', 'sheetHeightMm', 'sheetCount',
+          'machiningType', 'priority', 'status', 'dueDate',
+          'cncNote', 'dimensionNotes', 'description', 'referenceFileName',
+          'parts', 'profileStickers', 'drawingElements', 'totalAreaSqm', 'templateId',
+          'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'orderNumber', 'ownerId', 'ownerEmail',
+          'customerName', 'customerPhone', 'customerEmail',
+          'material', 'thicknessMm', 'sheetWidthMm', 'sheetHeightMm', 'sheetCount',
+          'machiningType', 'priority', 'status', 'dueDate',
+          'cncNote', 'dimensionNotes', 'description', 'referenceFileName',
+          'parts', 'profileStickers', 'drawingElements', 'totalAreaSqm', 'templateId',
+          'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidWorkspaceId(data.workspaceId)
+        && data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 40
+        && isValidId(data.ownerId)
+        && data.ownerEmail is string && data.ownerEmail.size() <= 160
+        && data.customerName is string && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() <= 40
+        && data.customerEmail is string && data.customerEmail.size() <= 160
+        && data.material is string && data.material.size() >= 1 && data.material.size() <= 150
+        && data.thicknessMm is number && data.thicknessMm >= 1 && data.thicknessMm <= 200
+        && data.sheetWidthMm is number && data.sheetWidthMm >= 100 && data.sheetWidthMm <= 6000
+        && data.sheetHeightMm is number && data.sheetHeightMm >= 100 && data.sheetHeightMm <= 6000
+        && data.sheetCount is number && data.sheetCount >= 1 && data.sheetCount <= 500
+        && isValidCncMachiningType(data.machiningType)
+        && isValidCncPriority(data.priority)
+        && isValidCncStatus(data.status)
+        && isValidOptionalIsoDate(data.dueDate)
+        && data.cncNote is string && data.cncNote.size() <= 160
+        && data.dimensionNotes is list && data.dimensionNotes.size() <= 20
+        && (data.dimensionNotes.size() == 0 || (data.dimensionNotes[0] is string && data.dimensionNotes[0].size() <= 140))
+        && data.description is string && data.description.size() <= 2000
+        && data.referenceFileName is string && data.referenceFileName.size() <= 180
+        && data.parts is list && data.parts.size() <= 25
+        && (data.parts.size() == 0 || data.parts[0] is map)
+        && data.profileStickers is list && data.profileStickers.size() <= 16
+        && (data.profileStickers.size() == 0 || data.profileStickers[0] is map)
+        && data.drawingElements is list && data.drawingElements.size() <= 120
+        && (data.drawingElements.size() == 0 || isValidCncDrawingElement(data.drawingElements[0]))
+        && data.totalAreaSqm is number && data.totalAreaSqm >= 0 && data.totalAreaSqm <= 100000
+        && data.templateId is string && data.templateId.size() <= 128
+        && data.createdAtMs is number && data.createdAtMs >= 0
+        && data.updatedAtMs is number && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Collection Rules
     // =========================================================================
@@ -815,6 +944,98 @@ service cloud.firestore {
           'monthCounts', 'monthCncTotals', 'archivedOrdersCount', 'archivedBy', 'archivedAt', 'updatedAt'
         ]);
       allow delete: if isSignedIn() && isValidYearStr(yearId) && isAdmin() && existing().workspaceId == 'geodecor';
+    }
+
+    // 13. Saved Custom CNC Stickers & Overrides — Admin Only (/cncStickers/{stickerId})
+    match /cncStickers/{stickerId} {
+      allow get: if isSignedIn() && isValidId(stickerId) && isAdmin() && existing().workspaceId == 'geodecor';
+      allow list: if isSignedIn() && isAdmin() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(stickerId)
+        && isValidCncSticker(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(stickerId)
+        && isValidCncSticker(incoming())
+        && existing().workspaceId == 'geodecor'
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdAtMs == existing().createdAtMs
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'elements', 'widthMm', 'heightMm', 'overridesId', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn()
+        && isValidId(stickerId)
+        && existing().workspaceId == 'geodecor'
+        && isAdmin();
+    }
+
+    // 14. CNC Sticker Category & Field Overrides — Admin Only (/cncStickerMeta/config)
+    match /cncStickerMeta/{metaId} {
+      allow get: if isSignedIn() && metaId == 'config' && isAdmin() && (resource == null || existing().workspaceId == 'geodecor');
+      allow list: if false;
+      allow create: if isSignedIn()
+        && metaId == 'config'
+        && isValidCncStickerMeta(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && metaId == 'config'
+        && isValidCncStickerMeta(incoming())
+        && existing().workspaceId == 'geodecor'
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'categoryOverrides', 'fieldOverrides', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // 15. Saved CNC Blank Orders — Admin Only (/cncOrders/{orderId})
+    match /cncOrders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && isAdmin() && existing().workspaceId == 'geodecor';
+      allow list: if isSignedIn() && isAdmin() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(orderId)
+        && isValidCncOrder(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(orderId)
+        && isValidCncOrder(incoming())
+        && existing().workspaceId == 'geodecor'
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdAtMs == existing().createdAtMs
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAtMs', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'customerName', 'customerPhone', 'customerEmail',
+            'material', 'thicknessMm', 'sheetWidthMm', 'sheetHeightMm', 'sheetCount',
+            'machiningType', 'priority', 'status', 'dueDate',
+            'cncNote', 'dimensionNotes', 'description', 'referenceFileName',
+            'parts', 'profileStickers', 'drawingElements', 'totalAreaSqm', 'templateId',
+            'updatedAtMs', 'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn()
+        && isValidId(orderId)
+        && existing().workspaceId == 'geodecor'
+        && isAdmin();
     }
   }
 }

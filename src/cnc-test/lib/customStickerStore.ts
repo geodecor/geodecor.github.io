@@ -1,5 +1,20 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { DrawingElement } from '../types/cnc';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { auth, db, logFirestoreError, OperationType } from '../../firebase';
+import { ADMIN_EMAIL, DrawingElement, FIELD_LIMITS } from '../types/cnc';
 import {
   DOOR_STANDARD_FIELDS,
   ensureStandardStickerFields,
@@ -23,6 +38,58 @@ export interface CustomStickerRecord {
 const STORAGE_KEY = 'geodecor_cnc_custom_stickers_v1';
 const CATEGORY_OVERRIDES_KEY = 'geodecor_cnc_sticker_cats_v1';
 const FIELD_OVERRIDES_KEY = 'geodecor_cnc_sticker_fields_v1';
+const WORKSPACE_ID = 'geodecor';
+
+interface RemoteStickerMeta {
+  createdBy: string;
+  createdAt: Timestamp;
+  createdAtMs: number;
+}
+
+function toSafeDocId(raw: string): string {
+  const cleaned = String(raw || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  return cleaned || `stk_${Date.now().toString(36)}`;
+}
+
+function sanitizeElementsForDb(elements: DrawingElement[]): DrawingElement[] {
+  return (Array.isArray(elements) ? elements : [])
+    .slice(0, FIELD_LIMITS.maxDrawingElements)
+    .map((el, idx) => ({
+      id: String(el?.id || `el_${Date.now()}_${idx}`).slice(0, 64),
+      type: String(el?.type || 'line').slice(0, 20) as DrawingElement['type'],
+      layer: String(el?.layer || 'cut').slice(0, 20) as DrawingElement['layer'],
+      x1: Math.min(10000, Math.max(-10000, Number(el?.x1) || 0)),
+      y1: Math.min(10000, Math.max(-10000, Number(el?.y1) || 0)),
+      x2: Math.min(10000, Math.max(-10000, Number(el?.x2) || 0)),
+      y2: Math.min(10000, Math.max(-10000, Number(el?.y2) || 0)),
+      text: String(el?.text || '').slice(0, 160),
+      points: (Array.isArray(el?.points) ? el.points : [])
+        .slice(0, FIELD_LIMITS.maxFreehandPoints)
+        .map((p) => ({
+          x: Math.min(10000, Math.max(-10000, Number(p?.x) || 0)),
+          y: Math.min(10000, Math.max(-10000, Number(p?.y) || 0)),
+        })),
+    }));
+}
+
+function sanitizeFieldList(fields: StickerDimensionField[]): StickerDimensionField[] {
+  return (Array.isArray(fields) ? fields : [])
+    .slice(0, 20)
+    .filter((f) => f && typeof f.key === 'string' && typeof f.label === 'string' && f.key.trim() && f.label.trim())
+    .map((f) => {
+      const out: StickerDimensionField = {
+        key: f.key.trim().slice(0, 32),
+        label: f.label.trim().slice(0, 48),
+        placeholder: String(f.placeholder || '').slice(0, 48),
+      };
+      if (typeof f.unit === 'string' && f.unit.trim()) {
+        out.unit = f.unit.trim().slice(0, 16);
+      }
+      return out;
+    });
+}
 
 function normalizeCat(raw?: string): StickerCategory {
   if (
@@ -91,14 +158,7 @@ function loadFieldOverrides(): Record<string, StickerDimensionField[]> {
     const out: Record<string, StickerDimensionField[]> = {};
     Object.entries(parsed).forEach(([k, v]) => {
       if (Array.isArray(v)) {
-        out[k] = v
-          .filter((f) => f && typeof f.key === 'string' && typeof f.label === 'string')
-          .map((f) => ({
-            key: String(f.key).trim(),
-            label: String(f.label).trim(),
-            placeholder: typeof f.placeholder === 'string' ? f.placeholder : '',
-            ...(typeof f.unit === 'string' && f.unit.trim() ? { unit: f.unit.trim() } : {}),
-          }));
+        out[k] = sanitizeFieldList(v as StickerDimensionField[]);
       }
     });
     return out;
@@ -223,6 +283,25 @@ export function buildDefinitionFromCustom(record: CustomStickerRecord): StickerD
   };
 }
 
+function buildStickerCreatePayload(record: CustomStickerRecord, uid: string): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    workspaceId: WORKSPACE_ID,
+    name: (record.name.trim() || 'ახალი ფორმა').slice(0, 120),
+    category: normalizeCat(record.category),
+    elements: sanitizeElementsForDb(record.elements),
+    widthMm: Math.min(6000, Math.max(100, Math.round(Number(record.widthMm) || 1200))),
+    heightMm: Math.min(6000, Math.max(100, Math.round(Number(record.heightMm) || 400))),
+    createdBy: uid,
+    createdAtMs: Math.max(0, Math.round(Number(record.createdAtMs) || Date.now())),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (record.overridesId) {
+    payload.overridesId = String(record.overridesId).slice(0, 128);
+  }
+  return payload;
+}
+
 interface CustomStickerContextValue {
   customStickers: CustomStickerRecord[];
   overridesByBuiltInId: Record<string, CustomStickerRecord>;
@@ -266,6 +345,26 @@ export const CustomStickerProvider: React.FC<{ children: React.ReactNode }> = ({
   const [fieldOverrides, setFieldOverrides] = useState<Record<string, StickerDimensionField[]>>(
     () => loadFieldOverrides(),
   );
+  const [authUser, setAuthUser] = useState<User | null>(auth.currentUser);
+
+  const remoteMetaRef = useRef<Map<string, RemoteStickerMeta>>(new Map());
+  const migratedStickersRef = useRef<Set<string>>(new Set());
+  const metaDocExistsRef = useRef(false);
+  const migratedMetaRef = useRef(false);
+  const catOverridesRef = useRef(categoryOverrides);
+  const fieldOverridesRef = useRef(fieldOverrides);
+  const recordsRef = useRef(records);
+
+  catOverridesRef.current = categoryOverrides;
+  fieldOverridesRef.current = fieldOverrides;
+  recordsRef.current = records;
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+    });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     saveRecords(records);
@@ -279,6 +378,204 @@ export const CustomStickerProvider: React.FC<{ children: React.ReactNode }> = ({
     saveFieldOverrides(fieldOverrides);
   }, [fieldOverrides]);
 
+  const canSyncFirestore = Boolean(
+    authUser &&
+      authUser.emailVerified &&
+      (authUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase(),
+  );
+
+  const persistMetaDoc = useCallback(
+    async (
+      nextCats: Record<string, StickerCategory>,
+      nextFields: Record<string, StickerDimensionField[]>,
+    ) => {
+      if (!authUser || !canSyncFirestore) return;
+      const cleanCats: Record<string, StickerCategory> = {};
+      Object.entries(nextCats)
+        .slice(0, 200)
+        .forEach(([k, v]) => {
+          if (k) cleanCats[k.slice(0, 128)] = normalizeCat(v);
+        });
+      const cleanFields: Record<string, StickerDimensionField[]> = {};
+      Object.entries(nextFields)
+        .slice(0, 200)
+        .forEach(([k, v]) => {
+          if (k && Array.isArray(v)) {
+            cleanFields[k.slice(0, 128)] = sanitizeFieldList(v);
+          }
+        });
+      const ref = doc(db, 'cncStickerMeta', 'config');
+      const payload = {
+        workspaceId: WORKSPACE_ID,
+        categoryOverrides: cleanCats,
+        fieldOverrides: cleanFields,
+        updatedBy: authUser.uid,
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        if (metaDocExistsRef.current) {
+          await updateDoc(ref, {
+            categoryOverrides: cleanCats,
+            fieldOverrides: cleanFields,
+            updatedBy: authUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(ref, payload);
+          metaDocExistsRef.current = true;
+        }
+      } catch (err) {
+        logFirestoreError(err, OperationType.WRITE, 'cncStickerMeta/config');
+      }
+    },
+    [authUser, canSyncFirestore],
+  );
+
+  // Live Firestore sync for saved custom stickers & built-in overrides
+  useEffect(() => {
+    if (!authUser || !canSyncFirestore) return;
+
+    const stickersQuery = query(
+      collection(db, 'cncStickers'),
+      where('workspaceId', '==', WORKSPACE_ID),
+      limit(200),
+    );
+
+    const unsubStickers = onSnapshot(
+      stickersQuery,
+      (snap) => {
+        const remoteIds = new Set<string>();
+        const remoteList: CustomStickerRecord[] = [];
+        const nextMeta = new Map<string, RemoteStickerMeta>();
+
+        snap.forEach((docSnap) => {
+          const data = docSnap.data() as Record<string, unknown>;
+          remoteIds.add(docSnap.id);
+          const createdAtMs =
+            typeof data.createdAtMs === 'number' && Number.isFinite(data.createdAtMs)
+              ? data.createdAtMs
+              : Date.now();
+          const rec: CustomStickerRecord = {
+            id: docSnap.id,
+            name: String(data.name || 'ფორმა'),
+            category: normalizeCat(typeof data.category === 'string' ? data.category : undefined),
+            elements: sanitizeElementsForDb((data.elements as DrawingElement[]) || []),
+            widthMm: Math.max(100, Number(data.widthMm) || 1200),
+            heightMm: Math.max(100, Number(data.heightMm) || 400),
+            ...(typeof data.overridesId === 'string' && data.overridesId
+              ? { overridesId: data.overridesId }
+              : {}),
+            createdAtMs,
+          };
+          remoteList.push(rec);
+          if (typeof data.createdBy === 'string' && data.createdAt instanceof Timestamp) {
+            nextMeta.set(docSnap.id, {
+              createdBy: data.createdBy,
+              createdAt: data.createdAt,
+              createdAtMs,
+            });
+          }
+        });
+
+        remoteMetaRef.current = nextMeta;
+
+        // One-time auto-migration for any local-only stickers saved before Firestore sync
+        const localOnly = loadRecords().filter((item) => {
+          const safeId = toSafeDocId(item.id);
+          return !remoteIds.has(safeId) && !migratedStickersRef.current.has(safeId);
+        });
+
+        if (localOnly.length > 0) {
+          localOnly.forEach((item) => {
+            const safeId = toSafeDocId(item.id);
+            migratedStickersRef.current.add(safeId);
+            const payload = buildStickerCreatePayload({ ...item, id: safeId }, authUser.uid);
+            void setDoc(doc(db, 'cncStickers', safeId), payload).catch((err) => {
+              logFirestoreError(err, OperationType.CREATE, `cncStickers/${safeId}`);
+            });
+          });
+        }
+
+        const merged = [...remoteList, ...localOnly];
+        merged.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        setRecords(merged);
+      },
+      (err) => {
+        logFirestoreError(err, OperationType.LIST, 'cncStickers');
+      },
+    );
+
+    const metaRef = doc(db, 'cncStickerMeta', 'config');
+    const unsubMeta = onSnapshot(
+      metaRef,
+      (snap) => {
+        if (snap.exists()) {
+          metaDocExistsRef.current = true;
+          const data = snap.data() as Record<string, unknown>;
+          const remoteCats: Record<string, StickerCategory> = {};
+          if (data.categoryOverrides && typeof data.categoryOverrides === 'object') {
+            Object.entries(data.categoryOverrides as Record<string, unknown>).forEach(([k, v]) => {
+              if (typeof v === 'string') remoteCats[k] = normalizeCat(v);
+            });
+          }
+          const remoteFields: Record<string, StickerDimensionField[]> = {};
+          if (data.fieldOverrides && typeof data.fieldOverrides === 'object') {
+            Object.entries(data.fieldOverrides as Record<string, unknown>).forEach(([k, v]) => {
+              if (Array.isArray(v)) remoteFields[k] = sanitizeFieldList(v as StickerDimensionField[]);
+            });
+          }
+
+          if (!migratedMetaRef.current) {
+            migratedMetaRef.current = true;
+            const localCats = loadCategoryOverrides();
+            const localFields = loadFieldOverrides();
+            let needsUpload = false;
+            const mergedCats = { ...remoteCats };
+            Object.entries(localCats).forEach(([k, v]) => {
+              if (!(k in mergedCats)) {
+                mergedCats[k] = v;
+                needsUpload = true;
+              }
+            });
+            const mergedFields = { ...remoteFields };
+            Object.entries(localFields).forEach(([k, v]) => {
+              if (!(k in mergedFields)) {
+                mergedFields[k] = v;
+                needsUpload = true;
+              }
+            });
+            setCategoryOverrides(mergedCats);
+            setFieldOverrides(mergedFields);
+            if (needsUpload) {
+              void persistMetaDoc(mergedCats, mergedFields);
+            }
+          } else {
+            setCategoryOverrides(remoteCats);
+            setFieldOverrides(remoteFields);
+          }
+        } else {
+          metaDocExistsRef.current = false;
+          if (!migratedMetaRef.current) {
+            migratedMetaRef.current = true;
+            const localCats = loadCategoryOverrides();
+            const localFields = loadFieldOverrides();
+            if (Object.keys(localCats).length > 0 || Object.keys(localFields).length > 0) {
+              void persistMetaDoc(localCats, localFields);
+            }
+          }
+        }
+      },
+      (err) => {
+        logFirestoreError(err, OperationType.GET, 'cncStickerMeta/config');
+      },
+    );
+
+    return () => {
+      unsubStickers();
+      unsubMeta();
+    };
+  }, [authUser, canSyncFirestore, persistMetaDoc]);
+
   const getEffectiveFields = useCallback(
     (stickerId: string, defaultFields: StickerDimensionField[]): StickerDimensionField[] => {
       const override = fieldOverrides[stickerId];
@@ -289,34 +586,66 @@ export const CustomStickerProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const setStickerFields = useCallback(
     (stickerId: string, fields: StickerDimensionField[]) => {
-      setFieldOverrides((prev) => ({
-        ...prev,
-        [stickerId]: fields.map((f) => ({
-          key: f.key.trim(),
-          label: f.label.trim(),
-          placeholder: f.placeholder || '',
-          ...(f.unit && f.unit.trim() ? { unit: f.unit.trim() } : {}),
-        })),
-      }));
+      const clean = sanitizeFieldList(fields);
+      const nextFields = {
+        ...fieldOverridesRef.current,
+        [stickerId]: clean,
+      };
+      setFieldOverrides(nextFields);
+      void persistMetaDoc(catOverridesRef.current, nextFields);
     },
-    [],
+    [persistMetaDoc],
   );
 
-  const resetStickerFields = useCallback((stickerId: string) => {
-    setFieldOverrides((prev) => {
-      const next = { ...prev };
-      delete next[stickerId];
-      return next;
-    });
-  }, []);
+  const resetStickerFields = useCallback(
+    (stickerId: string) => {
+      const nextFields = { ...fieldOverridesRef.current };
+      delete nextFields[stickerId];
+      setFieldOverrides(nextFields);
+      void persistMetaDoc(catOverridesRef.current, nextFields);
+    },
+    [persistMetaDoc],
+  );
 
-  const setStickerCategory = useCallback((stickerId: string, category: StickerCategory) => {
-    setCategoryOverrides((prev) => ({ ...prev, [stickerId]: category }));
-    // Also update custom record directly if this is a user-created sticker
-    setRecords((prev) =>
-      prev.map((r) => (r.id === stickerId && !r.overridesId ? { ...r, category } : r)),
-    );
-  }, []);
+  const setStickerCategory = useCallback(
+    (stickerId: string, category: StickerCategory) => {
+      const nextCats = { ...catOverridesRef.current, [stickerId]: category };
+      setCategoryOverrides(nextCats);
+      void persistMetaDoc(nextCats, fieldOverridesRef.current);
+
+      const customTarget = recordsRef.current.find((r) => r.id === stickerId && !r.overridesId);
+      if (customTarget) {
+        const updated = { ...customTarget, category };
+        setRecords((prev) =>
+          prev.map((r) => (r.id === stickerId && !r.overridesId ? updated : r)),
+        );
+        if (authUser && canSyncFirestore) {
+          const safeId = toSafeDocId(stickerId);
+          const meta = remoteMetaRef.current.get(safeId);
+          if (meta) {
+            void updateDoc(doc(db, 'cncStickers', safeId), {
+              name: updated.name.slice(0, 120),
+              category: normalizeCat(updated.category),
+              elements: sanitizeElementsForDb(updated.elements),
+              widthMm: Math.min(6000, Math.max(100, Math.round(updated.widthMm))),
+              heightMm: Math.min(6000, Math.max(100, Math.round(updated.heightMm))),
+              updatedAt: serverTimestamp(),
+            }).catch((err) => {
+              logFirestoreError(err, OperationType.UPDATE, `cncStickers/${safeId}`);
+            });
+          } else {
+            void setDoc(
+              doc(db, 'cncStickers', safeId),
+              buildStickerCreatePayload(updated, authUser.uid),
+            ).catch((err) => {
+              logFirestoreError(err, OperationType.CREATE, `cncStickers/${safeId}`);
+            });
+          }
+        }
+      }
+    },
+    [authUser, canSyncFirestore, persistMetaDoc],
+  );
 
   const customStickers = useMemo(
     () => records.filter((r) => !r.overridesId),
@@ -358,22 +687,32 @@ export const CustomStickerProvider: React.FC<{ children: React.ReactNode }> = ({
       widthMm: number;
       heightMm: number;
     }): CustomStickerRecord => {
+      const safeId = toSafeDocId(
+        `cstk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      );
       const record: CustomStickerRecord = {
-        id: `cstk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        name: params.name.trim() || 'ახალი ფორმა',
-        category: params.category,
-        elements: params.elements.map((el) => ({
-          ...el,
-          points: el.points.map((p) => ({ ...p })),
-        })),
-        widthMm: Math.max(100, Math.round(params.widthMm)),
-        heightMm: Math.max(100, Math.round(params.heightMm)),
+        id: safeId,
+        name: (params.name.trim() || 'ახალი ფორმა').slice(0, 120),
+        category: normalizeCat(params.category),
+        elements: sanitizeElementsForDb(params.elements),
+        widthMm: Math.min(6000, Math.max(100, Math.round(params.widthMm))),
+        heightMm: Math.min(6000, Math.max(100, Math.round(params.heightMm))),
         createdAtMs: Date.now(),
       };
       setRecords((prev) => [record, ...prev]);
+
+      if (authUser && canSyncFirestore) {
+        migratedStickersRef.current.add(safeId);
+        void setDoc(
+          doc(db, 'cncStickers', safeId),
+          buildStickerCreatePayload(record, authUser.uid),
+        ).catch((err) => {
+          logFirestoreError(err, OperationType.CREATE, `cncStickers/${safeId}`);
+        });
+      }
       return record;
     },
-    [],
+    [authUser, canSyncFirestore],
   );
 
   const updateExistingSticker = useCallback(
@@ -386,68 +725,118 @@ export const CustomStickerProvider: React.FC<{ children: React.ReactNode }> = ({
       widthMm: number;
       heightMm: number;
     }): CustomStickerRecord => {
-      const clonedEls = params.elements.map((el) => ({
-        ...el,
-        points: el.points.map((p) => ({ ...p })),
-      }));
-      const cleanW = Math.max(100, Math.round(params.widthMm));
-      const cleanH = Math.max(100, Math.round(params.heightMm));
+      const clonedEls = sanitizeElementsForDb(params.elements);
+      const cleanW = Math.min(6000, Math.max(100, Math.round(params.widthMm)));
+      const cleanH = Math.min(6000, Math.max(100, Math.round(params.heightMm)));
+      const cleanCat = normalizeCat(params.category);
 
       if (params.isBuiltIn) {
+        const safeId = toSafeDocId(`ovr_${params.targetId}`);
+        const existingMeta = remoteMetaRef.current.get(safeId);
         const record: CustomStickerRecord = {
-          id: `ovr_${params.targetId}`,
+          id: safeId,
           overridesId: params.targetId,
-          name: params.name.trim(),
-          category: params.category,
+          name: (params.name.trim() || params.targetId).slice(0, 120),
+          category: cleanCat,
           elements: clonedEls,
           widthMm: cleanW,
           heightMm: cleanH,
-          createdAtMs: Date.now(),
+          createdAtMs: existingMeta?.createdAtMs || Date.now(),
         };
         setRecords((prev) => [
           ...prev.filter((r) => r.overridesId !== params.targetId),
           record,
         ]);
+
+        if (authUser && canSyncFirestore) {
+          migratedStickersRef.current.add(safeId);
+          if (existingMeta) {
+            void updateDoc(doc(db, 'cncStickers', safeId), {
+              name: record.name,
+              category: record.category,
+              elements: record.elements,
+              widthMm: record.widthMm,
+              heightMm: record.heightMm,
+              overridesId: record.overridesId,
+              updatedAt: serverTimestamp(),
+            }).catch((err) => {
+              logFirestoreError(err, OperationType.UPDATE, `cncStickers/${safeId}`);
+            });
+          } else {
+            void setDoc(
+              doc(db, 'cncStickers', safeId),
+              buildStickerCreatePayload(record, authUser.uid),
+            ).catch((err) => {
+              logFirestoreError(err, OperationType.CREATE, `cncStickers/${safeId}`);
+            });
+          }
+        }
         return record;
       }
 
-      let updated: CustomStickerRecord = {
-        id: params.targetId,
-        name: params.name.trim(),
-        category: params.category,
+      const safeId = toSafeDocId(params.targetId);
+      const existingRec = recordsRef.current.find((r) => r.id === params.targetId);
+      const existingMeta = remoteMetaRef.current.get(safeId);
+      const updated: CustomStickerRecord = {
+        id: safeId,
+        name: (params.name.trim() || existingRec?.name || 'ფორმა').slice(0, 120),
+        category: cleanCat,
         elements: clonedEls,
         widthMm: cleanW,
         heightMm: cleanH,
-        createdAtMs: Date.now(),
+        createdAtMs: existingMeta?.createdAtMs || existingRec?.createdAtMs || Date.now(),
       };
-      setRecords((prev) =>
-        prev.map((r) => {
-          if (r.id === params.targetId) {
-            updated = {
-              ...r,
-              name: params.name.trim() || r.name,
-              category: params.category,
-              elements: clonedEls,
-              widthMm: cleanW,
-              heightMm: cleanH,
-            };
-            return updated;
-          }
-          return r;
-        }),
-      );
+      setRecords((prev) => prev.map((r) => (r.id === params.targetId ? updated : r)));
+
+      if (authUser && canSyncFirestore) {
+        if (existingMeta) {
+          void updateDoc(doc(db, 'cncStickers', safeId), {
+            name: updated.name,
+            category: updated.category,
+            elements: updated.elements,
+            widthMm: updated.widthMm,
+            heightMm: updated.heightMm,
+            updatedAt: serverTimestamp(),
+          }).catch((err) => {
+            logFirestoreError(err, OperationType.UPDATE, `cncStickers/${safeId}`);
+          });
+        } else {
+          void setDoc(
+            doc(db, 'cncStickers', safeId),
+            buildStickerCreatePayload(updated, authUser.uid),
+          ).catch((err) => {
+            logFirestoreError(err, OperationType.CREATE, `cncStickers/${safeId}`);
+          });
+        }
+      }
       return updated;
     },
-    [],
+    [authUser, canSyncFirestore],
   );
 
-  const deleteCustomOrOverride = useCallback((idOrBuiltInId: string) => {
-    setRecords((prev) =>
-      prev.filter(
-        (r) => r.id !== idOrBuiltInId && r.overridesId !== idOrBuiltInId,
-      ),
-    );
-  }, []);
+  const deleteCustomOrOverride = useCallback(
+    (idOrBuiltInId: string) => {
+      const toDelete = recordsRef.current.filter(
+        (r) => r.id === idOrBuiltInId || r.overridesId === idOrBuiltInId,
+      );
+      setRecords((prev) =>
+        prev.filter(
+          (r) => r.id !== idOrBuiltInId && r.overridesId !== idOrBuiltInId,
+        ),
+      );
+
+      if (authUser && canSyncFirestore) {
+        toDelete.forEach((rec) => {
+          const safeId = toSafeDocId(rec.id);
+          remoteMetaRef.current.delete(safeId);
+          void deleteDoc(doc(db, 'cncStickers', safeId)).catch((err) => {
+            logFirestoreError(err, OperationType.DELETE, `cncStickers/${safeId}`);
+          });
+        });
+      }
+    },
+    [authUser, canSyncFirestore],
+  );
 
   const value = useMemo<CustomStickerContextValue>(
     () => ({

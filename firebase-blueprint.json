@@ -277,6 +277,83 @@
         "workspaceId", "year", "monthCounts", "monthCncTotals",
         "archivedOrdersCount", "archivedBy", "archivedAt", "updatedAt"
       ]
+    },
+    "CncSticker": {
+      "title": "CncSticker",
+      "description": "Admin-only saved custom CNC profile/facade sticker or visual override for a built-in sticker.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["facades", "fluted", "glass_facades", "doors", "handles"] },
+        "elements": { "type": "array", "description": "Bounded list (0-120) of CAD DrawingElement primitives." },
+        "widthMm": { "type": "number" },
+        "heightMm": { "type": "number" },
+        "overridesId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "category", "elements", "widthMm", "heightMm", "createdBy", "createdAtMs", "createdAt", "updatedAt"]
+    },
+    "CncStickerMeta": {
+      "title": "CncStickerMeta",
+      "description": "Admin-only compact configuration document storing built-in sticker category and dimension-field overrides.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "categoryOverrides": { "type": "object", "description": "Map of stickerId to StickerCategory (max 200 keys)." },
+        "fieldOverrides": { "type": "object", "description": "Map of stickerId to StickerDimensionField[] (max 200 keys)." },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "categoryOverrides", "fieldOverrides", "updatedBy", "updatedAt"]
+    },
+    "CncOrder": {
+      "title": "CncOrder",
+      "description": "Admin-only saved CNC A4 blank order with dimensions, stickers, and CAD drawing elements synced across devices.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "orderNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "material": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "thicknessMm": { "type": "number" },
+        "sheetWidthMm": { "type": "number" },
+        "sheetHeightMm": { "type": "number" },
+        "sheetCount": { "type": "number" },
+        "machiningType": { "type": "string", "enum": ["contour", "milling_3d", "engraving", "pocket", "lattice", "combined"] },
+        "priority": { "type": "string", "enum": ["standard", "urgent", "scheduled"] },
+        "status": { "type": "string", "enum": ["new", "review", "in_production", "completed", "cancelled"] },
+        "dueDate": { "type": "string", "maxLength": 10 },
+        "cncNote": { "type": "string", "maxLength": 160 },
+        "dimensionNotes": { "type": "array", "description": "Bounded list (0-20) of dimension strings." },
+        "description": { "type": "string", "maxLength": 2000 },
+        "referenceFileName": { "type": "string", "maxLength": 180 },
+        "parts": { "type": "array", "description": "Bounded list (0-25) of CncPart objects." },
+        "profileStickers": { "type": "array", "description": "Bounded list (0-16) of StickerInstance objects." },
+        "drawingElements": { "type": "array", "description": "Bounded list (0-120) of CAD DrawingElement objects." },
+        "totalAreaSqm": { "type": "number" },
+        "templateId": { "type": "string", "maxLength": 128 },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId", "orderNumber", "ownerId", "ownerEmail",
+        "customerName", "customerPhone", "customerEmail",
+        "material", "thicknessMm", "sheetWidthMm", "sheetHeightMm", "sheetCount",
+        "machiningType", "priority", "status", "dueDate",
+        "cncNote", "dimensionNotes", "description", "referenceFileName",
+        "parts", "profileStickers", "drawingElements", "totalAreaSqm", "templateId",
+        "createdAtMs", "updatedAtMs", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -331,6 +408,18 @@
     "/yearArchives/{yearId}": {
       "schema": { "$ref": "#/entities/YearArchive" },
       "description": "Admin-only compact monthly summary archives for cleared production years."
+    },
+    "/cncStickers/{stickerId}": {
+      "schema": { "$ref": "#/entities/CncSticker" },
+      "description": "Admin-only saved custom CNC stickers and built-in visual overrides."
+    },
+    "/cncStickerMeta/{metaId}": {
+      "schema": { "$ref": "#/entities/CncStickerMeta" },
+      "description": "Admin-only sticker category and dimension-field overrides (/cncStickerMeta/config)."
+    },
+    "/cncOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/CncOrder" },
+      "description": "Admin-only saved CNC A4 blank orders with drawings and stickers."
     }
   }
 }

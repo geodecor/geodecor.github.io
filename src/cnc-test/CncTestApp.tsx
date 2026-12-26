@@ -1,6 +1,22 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, AlertCircle, ArrowLeft } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { CheckCircle2, AlertCircle, ArrowLeft } from 'lucide-react';
+import { auth, db, logFirestoreError, OperationType } from '../firebase';
+import {
+  ADMIN_EMAIL,
   CncCatalogItem,
   CncOrder,
   CncPart,
@@ -28,6 +44,20 @@ type AppTab = 'new' | 'orders' | 'photos';
 
 const DRAFT_STORAGE_KEY = 'geodecor_cnc_draft_v1';
 const ORDERS_STORAGE_KEY = 'geodecor_cnc_orders_v1';
+const WORKSPACE_ID = 'geodecor';
+
+interface RemoteOrderMeta {
+  ownerId: string;
+  createdAt: Timestamp;
+  createdAtMs: number;
+}
+
+function toSafeOrderId(raw: string): string {
+  const cleaned = String(raw || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  return cleaned || `ord_${Date.now().toString(36)}`;
+}
 
 function loadSavedOrders(): CncOrder[] {
   try {
@@ -92,12 +122,12 @@ function sanitizeStickers(stickers: StickerInstance[]): StickerInstance[] {
       const cleanDims: Record<string, string> = {};
       if (item.dims && typeof item.dims === 'object') {
         Object.entries(item.dims)
-          .slice(0, 8)
+          .slice(0, 16)
           .forEach(([k, v]) => {
-            cleanDims[String(k).slice(0, 24)] = String(v ?? '').slice(0, 32);
+            cleanDims[String(k).slice(0, 32)] = String(v ?? '').slice(0, 48);
           });
       }
-      return {
+      const clean: StickerInstance = {
         id: String(item.id || `stk_${Date.now()}`).slice(0, 64),
         stickerId: String(item.stickerId || 'concave_wave').slice(0, 64),
         label: String(item.label || '').trim().slice(0, FIELD_LIMITS.stickerLabelMax),
@@ -105,7 +135,51 @@ function sanitizeStickers(stickers: StickerInstance[]): StickerInstance[] {
         dims: cleanDims,
         span: item.span === 'full' ? 'full' : 'half',
       };
+      if (typeof item.offsetX === 'number' && Number.isFinite(item.offsetX)) {
+        clean.offsetX = Math.max(-2000, Math.min(2000, Math.round(item.offsetX)));
+      }
+      if (typeof item.offsetY === 'number' && Number.isFinite(item.offsetY)) {
+        clean.offsetY = Math.max(-2000, Math.min(2000, Math.round(item.offsetY)));
+      }
+      if (typeof item.scale === 'number' && Number.isFinite(item.scale)) {
+        clean.scale = Math.max(0.4, Math.min(2.2, Number(item.scale.toFixed(2))));
+      }
+      return clean;
     });
+}
+
+function buildOrderCreatePayload(order: CncOrder, uid: string): Record<string, unknown> {
+  return {
+    workspaceId: WORKSPACE_ID,
+    orderNumber: String(order.orderNumber || generateOrderNumber()).slice(0, 40),
+    ownerId: uid,
+    ownerEmail: String(order.ownerEmail || '').slice(0, 160),
+    customerName: String(order.customerName || '').trim().slice(0, FIELD_LIMITS.customerNameMax),
+    customerPhone: String(order.customerPhone || '').trim().slice(0, FIELD_LIMITS.customerPhoneMax),
+    customerEmail: String(order.customerEmail || '').trim().slice(0, FIELD_LIMITS.customerEmailMax),
+    material: (String(order.material || '').trim() || 'MDF (უმი)').slice(0, FIELD_LIMITS.materialMax),
+    thicknessMm: Math.min(200, Math.max(1, Number(order.thicknessMm) || 18)),
+    sheetWidthMm: Math.min(6000, Math.max(100, Math.round(Number(order.sheetWidthMm) || 2800))),
+    sheetHeightMm: Math.min(6000, Math.max(100, Math.round(Number(order.sheetHeightMm) || 2070))),
+    sheetCount: Math.min(500, Math.max(1, Math.round(Number(order.sheetCount) || 1))),
+    machiningType: order.machiningType || 'contour',
+    priority: order.priority || 'standard',
+    status: order.status || 'new',
+    dueDate: /^\d{4}-\d{2}-\d{2}$/.test(order.dueDate || '') ? order.dueDate : '',
+    cncNote: String(order.cncNote || '').trim().slice(0, FIELD_LIMITS.cncNoteMax),
+    dimensionNotes: sanitizeDimensionNotes(order.dimensionNotes || []),
+    description: String(order.description || '').trim().slice(0, FIELD_LIMITS.descriptionMax),
+    referenceFileName: String(order.referenceFileName || '').trim().slice(0, FIELD_LIMITS.referenceFileNameMax),
+    parts: sanitizeParts(order.parts || []),
+    profileStickers: sanitizeStickers(order.profileStickers || []),
+    drawingElements: sanitizeDrawingElements(order.drawingElements || []),
+    totalAreaSqm: Math.min(100000, Math.max(0, Number(order.totalAreaSqm) || 0)),
+    templateId: String(order.templateId || '').slice(0, 128),
+    createdAtMs: Math.max(0, Math.round(Number(order.createdAtMs) || Date.now())),
+    updatedAtMs: Math.max(0, Math.round(Number(order.updatedAtMs) || Date.now())),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
 }
 
 function loadSavedDraft(): OrderDraft {
@@ -141,15 +215,142 @@ function CncTestShell({
 }: CncTestAppProps) {
   const [activeTab, setActiveTab] = useState<AppTab>('new');
   const [orders, setOrders] = useState<CncOrder[]>(() => loadSavedOrders());
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(auth.currentUser);
   const [draft, setDraft] = useState<OrderDraft>(() => loadSavedDraft());
   const [draftSavedLabel, setDraftSavedLabel] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const remoteMetaRef = useRef<Map<string, RemoteOrderMeta>>(new Map());
+  const migratedOrderIdsRef = useRef<Set<string>>(new Set());
+
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
     window.setTimeout(() => setToast(null), 3500);
   }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+    });
+    return unsub;
+  }, []);
+
+  const canSyncFirestore = Boolean(
+    authUser &&
+      authUser.emailVerified &&
+      (authUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase(),
+  );
+
+  // Live Firestore sync for saved CNC orders (with one-time auto-migration of local orders)
+  useEffect(() => {
+    if (!authUser || !canSyncFirestore) return;
+    setOrdersLoading(true);
+    const q = query(
+      collection(db, 'cncOrders'),
+      where('workspaceId', '==', WORKSPACE_ID),
+      limit(200),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const remoteIds = new Set<string>();
+        const remoteOrders: CncOrder[] = [];
+        const nextMeta = new Map<string, RemoteOrderMeta>();
+
+        snap.forEach((docSnap) => {
+          const data = docSnap.data() as Record<string, unknown>;
+          remoteIds.add(docSnap.id);
+          const createdAtMs =
+            typeof data.createdAtMs === 'number' && Number.isFinite(data.createdAtMs)
+              ? data.createdAtMs
+              : Date.now();
+          const updatedAtMs =
+            typeof data.updatedAtMs === 'number' && Number.isFinite(data.updatedAtMs)
+              ? data.updatedAtMs
+              : createdAtMs;
+          const order: CncOrder = {
+            id: docSnap.id,
+            orderNumber: String(data.orderNumber || ''),
+            ownerId: String(data.ownerId || ''),
+            ownerEmail: String(data.ownerEmail || ''),
+            customerName: String(data.customerName || ''),
+            customerPhone: String(data.customerPhone || ''),
+            customerEmail: String(data.customerEmail || ''),
+            material: String(data.material || 'MDF (უმი)'),
+            thicknessMm: Number(data.thicknessMm) || 18,
+            sheetWidthMm: Number(data.sheetWidthMm) || 2800,
+            sheetHeightMm: Number(data.sheetHeightMm) || 2070,
+            sheetCount: Number(data.sheetCount) || 1,
+            machiningType: (data.machiningType as CncOrder['machiningType']) || 'contour',
+            priority: (data.priority as CncOrder['priority']) || 'standard',
+            status: (data.status as OrderStatus) || 'new',
+            dueDate: String(data.dueDate || ''),
+            cncNote: String(data.cncNote || ''),
+            dimensionNotes: Array.isArray(data.dimensionNotes)
+              ? (data.dimensionNotes as string[])
+              : [],
+            description: String(data.description || ''),
+            referenceFileName: String(data.referenceFileName || ''),
+            parts: Array.isArray(data.parts) ? (data.parts as CncPart[]) : [],
+            profileStickers: Array.isArray(data.profileStickers)
+              ? (data.profileStickers as StickerInstance[])
+              : [],
+            drawingElements: Array.isArray(data.drawingElements)
+              ? (data.drawingElements as DrawingElement[])
+              : [],
+            totalAreaSqm: Number(data.totalAreaSqm) || 0,
+            templateId: String(data.templateId || ''),
+            createdAtMs,
+            updatedAtMs,
+          };
+          remoteOrders.push(order);
+          if (typeof data.ownerId === 'string' && data.createdAt instanceof Timestamp) {
+            nextMeta.set(docSnap.id, {
+              ownerId: data.ownerId,
+              createdAt: data.createdAt,
+              createdAtMs,
+            });
+          }
+        });
+
+        remoteMetaRef.current = nextMeta;
+
+        // Auto-migrate any local-only saved CNC orders once to Firestore
+        const localOnly = loadSavedOrders().filter((item) => {
+          const safeId = toSafeOrderId(item.id);
+          return !remoteIds.has(safeId) && !migratedOrderIdsRef.current.has(safeId);
+        });
+
+        if (localOnly.length > 0) {
+          localOnly.forEach((item) => {
+            const safeId = toSafeOrderId(item.id);
+            migratedOrderIdsRef.current.add(safeId);
+            const payload = buildOrderCreatePayload(
+              { ...item, id: safeId, ownerEmail: authUser.email || item.ownerEmail || '' },
+              authUser.uid,
+            );
+            void setDoc(doc(db, 'cncOrders', safeId), payload).catch((err) => {
+              logFirestoreError(err, OperationType.CREATE, `cncOrders/${safeId}`);
+            });
+          });
+        }
+
+        const merged = [...remoteOrders, ...localOnly];
+        merged.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        setOrders(merged);
+        saveOrders(merged);
+        setOrdersLoading(false);
+      },
+      (err) => {
+        logFirestoreError(err, OperationType.LIST, 'cncOrders');
+        setOrdersLoading(false);
+      },
+    );
+
+    return unsub;
+  }, [authUser, canSyncFirestore]);
 
   // Scope A4 landscape @page and print rules exclusively while /cnc-test is mounted
   useEffect(() => {
@@ -209,46 +410,94 @@ function CncTestShell({
     const now = Date.now();
     try {
       if (currentDraft.editingOrderId) {
+        const safeId = toSafeOrderId(currentDraft.editingOrderId);
+        const existingItem = orders.find((item) => item.id === currentDraft.editingOrderId);
+        const updatedOrder: CncOrder = {
+          ...(existingItem || {
+            id: safeId,
+            orderNumber: currentDraft.editingOrderNumber || generateOrderNumber(),
+            ownerId: authUser?.uid || 'local',
+            ownerEmail: authUser?.email || '',
+            status: 'new' as OrderStatus,
+            templateId: currentDraft.templateId.slice(0, 128),
+            createdAtMs: now,
+          }),
+          id: safeId,
+          customerName: currentDraft.customerName.trim().slice(0, FIELD_LIMITS.customerNameMax),
+          customerPhone: currentDraft.customerPhone.trim().slice(0, FIELD_LIMITS.customerPhoneMax),
+          customerEmail: currentDraft.customerEmail.trim().slice(0, FIELD_LIMITS.customerEmailMax),
+          material: safeMaterial,
+          thicknessMm: safeThickness,
+          sheetWidthMm: safeWidth,
+          sheetHeightMm: safeHeight,
+          sheetCount: safeCount,
+          machiningType: currentDraft.machiningType,
+          priority: currentDraft.priority,
+          dueDate: safeDueDate,
+          cncNote: safeCncNote,
+          dimensionNotes: safeDimNotes,
+          description: currentDraft.description.trim().slice(0, FIELD_LIMITS.descriptionMax),
+          referenceFileName: currentDraft.referenceFileName
+            .trim()
+            .slice(0, FIELD_LIMITS.referenceFileNameMax),
+          parts: safeParts,
+          profileStickers: safeStickers,
+          drawingElements: safeDrawing,
+          totalAreaSqm,
+          updatedAtMs: now,
+        };
         const nextOrders = orders.map((item) =>
-          item.id === currentDraft.editingOrderId
-            ? {
-                ...item,
-                customerName: currentDraft.customerName.trim().slice(0, FIELD_LIMITS.customerNameMax),
-                customerPhone: currentDraft.customerPhone.trim().slice(0, FIELD_LIMITS.customerPhoneMax),
-                customerEmail: currentDraft.customerEmail.trim().slice(0, FIELD_LIMITS.customerEmailMax),
-                material: safeMaterial,
-                thicknessMm: safeThickness,
-                sheetWidthMm: safeWidth,
-                sheetHeightMm: safeHeight,
-                sheetCount: safeCount,
-                machiningType: currentDraft.machiningType,
-                priority: currentDraft.priority,
-                dueDate: safeDueDate,
-                cncNote: safeCncNote,
-                dimensionNotes: safeDimNotes,
-                description: currentDraft.description.trim().slice(0, FIELD_LIMITS.descriptionMax),
-                referenceFileName: currentDraft.referenceFileName
-                  .trim()
-                  .slice(0, FIELD_LIMITS.referenceFileNameMax),
-                parts: safeParts,
-                profileStickers: safeStickers,
-                drawingElements: safeDrawing,
-                totalAreaSqm,
-                updatedAtMs: now,
-              }
-            : item
+          item.id === currentDraft.editingOrderId ? updatedOrder : item,
         );
         setOrders(nextOrders);
         saveOrders(nextOrders);
+
+        if (authUser && canSyncFirestore) {
+          const meta = remoteMetaRef.current.get(safeId);
+          if (meta) {
+            await updateDoc(doc(db, 'cncOrders', safeId), {
+              customerName: updatedOrder.customerName,
+              customerPhone: updatedOrder.customerPhone,
+              customerEmail: updatedOrder.customerEmail,
+              material: updatedOrder.material,
+              thicknessMm: updatedOrder.thicknessMm,
+              sheetWidthMm: updatedOrder.sheetWidthMm,
+              sheetHeightMm: updatedOrder.sheetHeightMm,
+              sheetCount: updatedOrder.sheetCount,
+              machiningType: updatedOrder.machiningType,
+              priority: updatedOrder.priority,
+              status: updatedOrder.status,
+              dueDate: updatedOrder.dueDate,
+              cncNote: updatedOrder.cncNote,
+              dimensionNotes: updatedOrder.dimensionNotes,
+              description: updatedOrder.description,
+              referenceFileName: updatedOrder.referenceFileName,
+              parts: updatedOrder.parts,
+              profileStickers: updatedOrder.profileStickers,
+              drawingElements: updatedOrder.drawingElements,
+              totalAreaSqm: updatedOrder.totalAreaSqm,
+              templateId: updatedOrder.templateId,
+              updatedAtMs: updatedOrder.updatedAtMs,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(
+              doc(db, 'cncOrders', safeId),
+              buildOrderCreatePayload(updatedOrder, authUser.uid),
+            );
+          }
+        }
         showToast('ok', `შეკვეთა ${currentDraft.editingOrderNumber} განახლდა.`);
       } else {
-        const orderId = `ord_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        const orderId = toSafeOrderId(
+          `ord_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        );
         const orderNumber = generateOrderNumber();
         const newOrder: CncOrder = {
           id: orderId,
           orderNumber,
-          ownerId: 'local',
-          ownerEmail: '',
+          ownerId: authUser?.uid || 'local',
+          ownerEmail: authUser?.email || '',
           customerName: currentDraft.customerName.trim().slice(0, FIELD_LIMITS.customerNameMax),
           customerPhone: currentDraft.customerPhone.trim().slice(0, FIELD_LIMITS.customerPhoneMax),
           customerEmail: currentDraft.customerEmail.trim().slice(0, FIELD_LIMITS.customerEmailMax),
@@ -278,6 +527,14 @@ function CncTestShell({
         const nextOrders = [newOrder, ...orders];
         setOrders(nextOrders);
         saveOrders(nextOrders);
+
+        if (authUser && canSyncFirestore) {
+          migratedOrderIdsRef.current.add(orderId);
+          await setDoc(
+            doc(db, 'cncOrders', orderId),
+            buildOrderCreatePayload(newOrder, authUser.uid),
+          );
+        }
         showToast('ok', `შეკვეთა ${orderNumber} შენახულია.`);
       }
       setDraft(EMPTY_DRAFT);
@@ -287,7 +544,8 @@ function CncTestShell({
         // Ignore
       }
       return true;
-    } catch {
+    } catch (err) {
+      logFirestoreError(err, OperationType.WRITE, 'cncOrders');
       showToast('err', 'შეკვეთის შენახვა ვერ მოხერხდა.');
       return false;
     } finally {
@@ -296,11 +554,25 @@ function CncTestShell({
   };
 
   const handleUpdateStatus = async (orderId: string, status: OrderStatus) => {
+    const now = Date.now();
     const nextOrders = orders.map((item) =>
-      item.id === orderId ? { ...item, status, updatedAtMs: Date.now() } : item
+      item.id === orderId ? { ...item, status, updatedAtMs: now } : item,
     );
     setOrders(nextOrders);
     saveOrders(nextOrders);
+
+    if (authUser && canSyncFirestore) {
+      const safeId = toSafeOrderId(orderId);
+      try {
+        await updateDoc(doc(db, 'cncOrders', safeId), {
+          status,
+          updatedAtMs: now,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        logFirestoreError(err, OperationType.UPDATE, `cncOrders/${safeId}`);
+      }
+    }
     showToast('ok', 'სტატუსი განახლდა.');
   };
 
@@ -308,6 +580,16 @@ function CncTestShell({
     const nextOrders = orders.filter((item) => item.id !== orderId);
     setOrders(nextOrders);
     saveOrders(nextOrders);
+
+    if (authUser && canSyncFirestore) {
+      const safeId = toSafeOrderId(orderId);
+      remoteMetaRef.current.delete(safeId);
+      try {
+        await deleteDoc(doc(db, 'cncOrders', safeId));
+      } catch (err) {
+        logFirestoreError(err, OperationType.DELETE, `cncOrders/${safeId}`);
+      }
+    }
     showToast('ok', 'შეკვეთა წაიშალა.');
   };
 
@@ -376,7 +658,7 @@ function CncTestShell({
       {activeTab === 'orders' && (
         <OrdersView
           orders={orders}
-          loading={false}
+          loading={ordersLoading}
           onCreateNew={() => setActiveTab('new')}
           onEditOrder={handleEditOrder}
           onUpdateStatus={handleUpdateStatus}
