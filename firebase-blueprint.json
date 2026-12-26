@@ -109,6 +109,41 @@
         "note", "createdBy", "createdAt", "updatedAt"
       ]
     },
+    "DraftOrder": {
+      "title": "DraftOrder",
+      "description": "Strictly admin-only staging order (e.g. sent from /cnc-test) hidden from operators and accountants until activated into /orders.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 16, "pattern": "^geodecor$" },
+        "orderNumber": { "type": "number" },
+        "year": { "type": "string", "maxLength": 4, "pattern": "^\\d{4}$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 150 },
+        "items": { "type": "array", "description": "Bounded list (1-30) of board line items." },
+        "cncCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "manualTotal": { "type": "boolean" },
+        "createdDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "confirmed": { "type": "boolean" },
+        "confirmedDate": { "type": "string", "maxLength": 10 },
+        "completed": { "type": "boolean" },
+        "completedDate": { "type": "string", "maxLength": 10 },
+        "needsInvoice": { "type": "boolean" },
+        "taxId": { "type": "string", "maxLength": 40 },
+        "sourceOrderRef": { "type": "string", "maxLength": 64, "description": "Optional reference ID from the /cnc-test order to avoid duplicates." },
+        "note": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId", "orderNumber", "year", "clientName", "phone", "email",
+        "items", "cncCost", "totalCost", "manualTotal", "createdDate",
+        "confirmed", "confirmedDate", "completed", "completedDate",
+        "note", "createdBy", "createdAt", "updatedAt"
+      ]
+    },
     "TrashAudit": {
       "title": "TrashAudit",
       "description": "Admin-only audit record storing which staff account and role moved an order to Trash.",
@@ -264,6 +299,10 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
       "description": "CNC production orders across all years."
+    },
+    "/draftOrders/{draftId}": {
+      "schema": { "$ref": "#/entities/DraftOrder" },
+      "description": "Strictly admin-only unpublished orders awaiting activation into /orders."
     },
     "/catalog/{catalogId}": {
       "schema": { "$ref": "#/entities/CatalogItem" },

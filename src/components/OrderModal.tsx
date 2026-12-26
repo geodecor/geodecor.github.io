@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
   Check,
+  CheckCircle2,
   ChevronsUpDown,
+  EyeOff,
   List,
   Pencil,
   Plus,
@@ -54,6 +56,7 @@ interface OrderModalProps {
   allOrders: OrderDoc[];
   onClose: () => void;
   onSave: (payload: OrderFormPayload, existingOrder: OrderDoc | null) => Promise<void>;
+  onActivateDraft?: (order: OrderDoc) => Promise<void>;
 }
 
 interface BoardComboboxProps {
@@ -347,6 +350,7 @@ export const OrderModal: React.FC<OrderModalProps> = ({
   allOrders,
   onClose,
   onSave,
+  onActivateDraft,
 }) => {
   const [clientName, setClientName] = useState('');
   const [phone, setPhone] = useState('');
@@ -573,7 +577,9 @@ export const OrderModal: React.FC<OrderModalProps> = ({
         <DialogHeader className="px-6 pt-5 pb-4 border-b border-border">
           <DialogTitle className="text-base font-semibold text-foreground">
             {editingOrder
-              ? `შეკვეთა #${editingOrder.orderNumber}-ის რედაქტირება`
+              ? editingOrder.isAdminDraft
+                ? 'მალული შეკვეთის რედაქტირება (მხოლოდ ადმინი)'
+                : `შეკვეთა #${editingOrder.orderNumber}-ის რედაქტირება`
               : `ახალი შეკვეთა (${currentYear})`}
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
@@ -980,18 +986,48 @@ export const OrderModal: React.FC<OrderModalProps> = ({
             </div>
           </div>
 
-          <DialogFooter className="mx-0 mb-0 px-6 py-3.5 border-t border-border bg-muted">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onClose}
-              className="h-9 px-4 text-sm"
-            >
-              გაუქმება
-            </Button>
-            <Button type="submit" disabled={saving} className="h-9 px-5 text-sm font-medium">
-              {saving ? 'ინახება...' : 'შენახვა'}
-            </Button>
+          <DialogFooter className="mx-0 mb-0 px-6 py-3.5 border-t border-border bg-muted flex flex-wrap items-center justify-between gap-2">
+            {editingOrder?.isAdminDraft && onActivateDraft ? (
+              <div className="flex items-center gap-2 text-xs text-amber-600 dark:text-amber-400 mr-auto">
+                <EyeOff className="size-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  გააქტიურებამდე ბუღალტერი და ოპერატორი ვერ ხედავენ
+                </span>
+              </div>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-2 ml-auto">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={onClose}
+                className="h-9 px-4 text-sm"
+              >
+                გაუქმება
+              </Button>
+              {editingOrder?.isAdminDraft && onActivateDraft && (
+                <Button
+                  type="button"
+                  disabled={saving}
+                  onClick={async () => {
+                    if (!editingOrder) return;
+                    setSaving(true);
+                    try {
+                      await onActivateDraft(editingOrder);
+                      onClose();
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                  className="h-9 px-4 text-sm font-semibold gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+                >
+                  <CheckCircle2 className="size-4" />
+                  <span>გააქტიურება</span>
+                </Button>
+              )}
+              <Button type="submit" disabled={saving} className="h-9 px-5 text-sm font-medium">
+                {saving ? 'ინახება...' : 'შენახვა'}
+              </Button>
+            </div>
           </DialogFooter>
         </form>
       </DialogContent>

@@ -275,3 +275,149 @@ section:has(> [data-sonner-toaster]),
     display: none !important;
   }
 }
+
+/* ==========================================================================
+   Styles for CNC ბლანკი (inherits active site theme & dark mode)
+   ========================================================================== */
+
+.cnc-test-root {
+  color-scheme: inherit;
+}
+
+.cnc-test-root .cad-grid-bg,
+.cad-grid-bg {
+  background-color: var(--surface-subtle);
+  background-image:
+    linear-gradient(to right, rgba(15, 23, 42, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.05) 1px, transparent 1px),
+    linear-gradient(to right, rgba(15, 23, 42, 0.09) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.09) 1px, transparent 1px);
+  background-size: 16px 16px, 16px 16px, 80px 80px, 80px 80px;
+}
+
+[data-theme="steel"] .cnc-test-root .cad-grid-bg,
+[data-theme="steel"] .cad-grid-bg,
+.dark .cnc-test-root .cad-grid-bg,
+.dark .cad-grid-bg {
+  background-color: var(--surface-subtle);
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to right, rgba(255, 255, 255, 0.1) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.1) 1px, transparent 1px);
+}
+
+@page cnc-a4-landscape {
+  size: A4 landscape;
+  margin: 7mm;
+}
+
+@media print {
+  html[data-cnc-test-active="true"],
+  html[data-cnc-test-active="true"] body,
+  html[data-cnc-test-active="true"] #root {
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    height: auto !important;
+    width: 100% !important;
+    max-width: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .cnc-test-root {
+    min-height: 0 !important;
+    height: auto !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-sizing: border-box !important;
+    background: #ffffff !important;
+    display: block !important;
+  }
+
+  .cnc-test-root main,
+  .cnc-test-root main > form,
+  .cnc-test-root .print-sheet-wrap {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+
+  .cnc-test-root .no-print {
+    display: none !important;
+  }
+
+  .cnc-test-root .print-sheet {
+    border: 1.5px solid #000000 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 180mm !important;
+    max-height: 180mm !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+    aspect-ratio: auto !important;
+    background: #ffffff !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: avoid !important;
+    break-after: avoid !important;
+  }
+
+  .cnc-test-root .print-sheet-inner {
+    height: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  .cnc-test-root .print-sheet input,
+  .cnc-test-root .print-sheet textarea,
+  .cnc-test-root .print-sheet select {
+    border-color: transparent !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    appearance: none !important;
+    -webkit-appearance: none !important;
+    color: #000000 !important;
+  }
+
+  .cnc-test-root .print-sheet input::placeholder,
+  .cnc-test-root .print-sheet textarea::placeholder {
+    color: transparent !important;
+  }
+
+  .cnc-test-root .print-underline {
+    border-bottom: 1px solid #000000 !important;
+  }
+
+  .cnc-test-root .print-sticker-card {
+    background: #ffffff !important;
+    border-color: #000000 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .cnc-test-root .print-figure-badge {
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: 1.5px solid #000000 !important;
+  }
+
+  .cnc-test-root .print-group-col {
+    background: transparent !important;
+    border-color: #000000 !important;
+  }
+}

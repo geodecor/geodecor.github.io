@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArchiveX,
+  CheckCircle2,
   Copy,
   ExternalLink,
+  EyeOff,
   FileSpreadsheet,
   Inbox,
   Mail,
@@ -215,6 +217,7 @@ interface OrdersTabProps {
   highlightedOrderNumber: number | null;
   onOpenNewOrder: () => void;
   onEditOrder: (order: OrderDoc) => void;
+  onActivateDraft?: (order: OrderDoc) => void;
   onQuickToggleStatus: (order: OrderDoc, field: 'confirmed' | 'completed') => void;
   onDeleteOrder: (order: OrderDoc) => void;
   onBulkDeleteOrders: (orders: OrderDoc[]) => void;
@@ -241,6 +244,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   highlightedOrderNumber,
   onOpenNewOrder,
   onEditOrder,
+  onActivateDraft,
   onQuickToggleStatus,
   onDeleteOrder,
   onBulkDeleteOrders,
@@ -905,7 +909,30 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
                       {/* Order Number */}
                       <TableCell className="py-2.5 px-3 align-top text-xs font-semibold text-muted-foreground tabular-nums whitespace-nowrap">
-                        #{order.orderNumber}
+                        {order.isAdminDraft ? (
+                          isAdmin && onActivateDraft ? (
+                            <button
+                              type="button"
+                              onClick={() => onActivateDraft(order)}
+                              title="დააჭირეთ შეკვეთის გასააქტიურებლად — გამოჩნდება ოპერატორთან და ბუღალტერთან"
+                              className="group/activate inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400 hover:border-emerald-500/50 hover:bg-emerald-500/15 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer"
+                            >
+                              <EyeOff className="size-3 shrink-0 group-hover/activate:hidden" />
+                              <CheckCircle2 className="size-3 shrink-0 hidden group-hover/activate:inline" />
+                              <span>მალული</span>
+                            </button>
+                          ) : (
+                            <span
+                              title="მხოლოდ ადმინთან ჩანს — გააქტიურებამდე ოპერატორი და ბუღალტერი ვერ ხედავენ"
+                              className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400"
+                            >
+                              <EyeOff className="size-3 shrink-0" />
+                              <span>მალული</span>
+                            </span>
+                          )
+                        ) : (
+                          <>#{order.orderNumber}</>
+                        )}
                       </TableCell>
 
                       {/* Client: Name -> Phone -> Email on next line */}
@@ -913,6 +940,11 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                         <div className="text-[13px] font-semibold text-foreground leading-snug">
                           {order.clientName}
                         </div>
+                        {order.isAdminDraft && (
+                          <div className="mt-0.5 text-[10.5px] font-medium text-amber-600 dark:text-amber-400">
+                            მხოლოდ ადმინი · არააქტიური
+                          </div>
+                        )}
                         {order.phone && (() => {
                           const phoneLinks = normalizePhoneTargets(order.phone);
                           return (
@@ -1197,6 +1229,18 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                                 >
                                   <RotateCcw className="size-3.5" />
                                   <span>სპამიდან დაბრუნება</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                              </>
+                            )}
+                            {isAdmin && order.isAdminDraft && onActivateDraft && (
+                              <>
+                                <DropdownMenuItem
+                                  onClick={() => onActivateDraft(order)}
+                                  className="cursor-pointer gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 focus:text-emerald-700 dark:focus:text-emerald-300"
+                                >
+                                  <CheckCircle2 className="size-3.5" />
+                                  <span>გააქტიურება</span>
                                 </DropdownMenuItem>
                                 <DropdownMenuSeparator />
                               </>

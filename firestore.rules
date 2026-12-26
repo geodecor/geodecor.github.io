@@ -242,6 +242,44 @@ service cloud.firestore {
         && (!changed.hasAny(['note']) || (data.note is string && data.note.size() <= 1000));
     }
 
+    function isValidDraftOrder(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'orderNumber', 'year', 'clientName', 'phone', 'email',
+          'items', 'cncCost', 'totalCost', 'manualTotal', 'createdDate',
+          'confirmed', 'confirmedDate', 'completed', 'completedDate',
+          'note', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'orderNumber', 'year', 'clientName', 'phone', 'email',
+          'items', 'cncCost', 'totalCost', 'manualTotal', 'createdDate',
+          'confirmed', 'confirmedDate', 'completed', 'completedDate',
+          'needsInvoice', 'taxId', 'sourceOrderRef',
+          'note', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidWorkspaceId(data.workspaceId)
+        && data.orderNumber is number && data.orderNumber >= 0 && data.orderNumber <= 10000000
+        && isValidYearStr(data.year)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 150
+        && data.phone is string && data.phone.size() <= 60
+        && data.email is string && data.email.size() <= 150
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && isValidOrderFirstItem(data.items[0])
+        && data.cncCost is number && data.cncCost >= 0 && data.cncCost <= 10000000
+        && data.totalCost is number && data.totalCost >= 0 && data.totalCost <= 100000000
+        && data.manualTotal is bool
+        && isValidIsoDate(data.createdDate)
+        && data.confirmed is bool
+        && isValidOptionalIsoDate(data.confirmedDate)
+        && data.completed is bool
+        && isValidOptionalIsoDate(data.completedDate)
+        && (!('needsInvoice' in data) || data.needsInvoice is bool)
+        && (!('taxId' in data) || (data.taxId is string && data.taxId.size() <= 40))
+        && (!('sourceOrderRef' in data) || (data.sourceOrderRef is string && data.sourceOrderRef.size() <= 64))
+        && data.note is string && data.note.size() <= 1000
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCatalogCategory(val) {
       return val is string && val.size() <= 40 && (
         val == 'MDF' ||
@@ -569,6 +607,43 @@ service cloud.firestore {
         );
       allow delete: if isSignedIn()
         && isValidId(orderId)
+        && existing().workspaceId == 'geodecor'
+        && isAdmin();
+    }
+
+    // 5b. Admin-only Draft Orders (/draftOrders/{draftId}) — Hidden from operators & accountants until activated into /orders
+    match /draftOrders/{draftId} {
+      allow get: if isSignedIn() && isValidId(draftId) && isAdmin() && existing().workspaceId == 'geodecor';
+      allow list: if isSignedIn() && isAdmin() && resource.data.workspaceId == 'geodecor';
+      allow create: if isSignedIn()
+        && isValidId(draftId)
+        && isValidDraftOrder(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(draftId)
+        && isValidDraftOrder(incoming())
+        && existing().workspaceId == 'geodecor'
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdDate == existing().createdDate
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['confirmed', 'confirmedDate', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'completedDate', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'year', 'clientName', 'phone', 'email', 'items',
+            'cncCost', 'totalCost', 'manualTotal',
+            'confirmed', 'confirmedDate', 'completed', 'completedDate',
+            'needsInvoice', 'taxId', 'sourceOrderRef', 'note', 'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn()
+        && isValidId(draftId)
         && existing().workspaceId == 'geodecor'
         && isAdmin();
     }

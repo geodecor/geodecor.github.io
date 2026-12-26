@@ -169,6 +169,8 @@ export interface OrderDoc {
   needsInvoice?: boolean;
   taxId?: string;
   deletedAt?: Timestamp;
+  isAdminDraft?: boolean;
+  sourceOrderRef?: string;
   note: string;
   createdBy: string;
   createdAt?: Timestamp;
@@ -394,14 +396,14 @@ export function getOrderLastUpdateMs(order: OrderDoc, fallbackNowMs = Date.now()
 }
 
 export function isOrderSpam(order: OrderDoc, nowMs = Date.now()): boolean {
-  if (order.deletedAt || order.confirmed || order.completed) return false;
+  if (order.isAdminDraft || order.deletedAt || order.confirmed || order.completed) return false;
   const THREE_WEEKS_MS = 21 * 24 * 60 * 60 * 1000;
   const updatedMs = getOrderLastUpdateMs(order, nowMs);
   return Number.isFinite(updatedMs) && nowMs - updatedMs >= THREE_WEEKS_MS;
 }
 
 export function isOrderSpamExpiredToTrash(order: OrderDoc, nowMs = Date.now()): boolean {
-  if (order.deletedAt || order.confirmed || order.completed) return false;
+  if (order.isAdminDraft || order.deletedAt || order.confirmed || order.completed) return false;
   const updatedMs = getOrderLastUpdateMs(order, nowMs);
   return Number.isFinite(updatedMs) && nowMs - updatedMs >= SPAM_TO_TRASH_MS;
 }

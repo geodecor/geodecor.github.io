@@ -33,7 +33,6 @@ import {
   ChevronDown,
   Copy,
   Eye,
-  Layers,
   LogOut,
   Mail,
   Palette,
@@ -107,6 +106,11 @@ import { TeamModal } from './components/TeamModal';
 import { TrashModal } from './components/TrashModal';
 import { ChatWidget } from './components/ChatWidget';
 import { LimitAlertsMenu } from './components/LimitAlertsMenu';
+const CncTestApp = React.lazy(() => import('./cnc-test/CncTestApp'));
+const CNC_TEST_ADMIN_EMAIL = 'geodecorcnc@gmail.com';
+const isCncTestPath = () =>
+  typeof window !== 'undefined' &&
+  window.location.pathname.replace(/\/+$/, '') === '/cnc-test';
 import {
   buildLimitAlert,
   findOldestMonthBucket,
@@ -256,6 +260,8 @@ export default function App() {
   // Trash Modal & Admin-only deletion audit (subscribed only while modal open for Admin)
   const [trashModalOpen, setTrashModalOpen] = useState(false);
   const [trashAuditMap, setTrashAuditMap] = useState<Record<string, TrashAuditDoc>>({});
+  // Strictly admin-only draft orders awaiting activation into /orders
+  const [draftOrders, setDraftOrders] = useState<OrderDoc[]>([]);
   const purgedTrashIdsRef = useRef<Set<string>>(new Set());
   const autoTrashedSpamIdsRef = useRef<Set<string>>(new Set());
   const cleanedHistoryRef = useRef<{ notifs: boolean; chat: boolean; audit: boolean }>({
@@ -265,6 +271,7 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<TabKey>('orders');
+  const [cncTabActive, setCncTabActive] = useState(false);
   const [orderFilter, setOrderFilter] = useState<OrderFilterKey>('all');
   const [currentYear, setCurrentYear] = useState<string>('2026');
   const [highlightedOrderNumber, setHighlightedOrderNumber] = useState<number | null>(null);
@@ -337,6 +344,40 @@ export default function App() {
   const isRealFullStaff = realRole === 'admin' || realRole === 'operator';
   const allowedTabs = ROLE_META[effectiveRole].allowedTabs;
 
+  const [isCncTestRoute, setIsCncTestRoute] = useState<boolean>(() => isCncTestPath());
+  const isCncTestAdmin =
+    isRealAdmin &&
+    accessState === 'granted' &&
+    (firebaseUser?.email || '').trim().toLowerCase() === CNC_TEST_ADMIN_EMAIL;
+
+  useEffect(() => {
+    const syncRoute = () => setIsCncTestRoute(isCncTestPath());
+    window.addEventListener('popstate', syncRoute);
+    return () => window.removeEventListener('popstate', syncRoute);
+  }, []);
+
+  useEffect(() => {
+    if (isCncTestRoute && authReady && firebaseUser && accessState === 'granted' && !isCncTestAdmin) {
+      window.history.replaceState(null, '', '/');
+      setIsCncTestRoute(false);
+    }
+  }, [isCncTestRoute, authReady, firebaseUser, accessState, isCncTestAdmin]);
+
+  const closeCncTest = useCallback(() => {
+    if (isCncTestPath()) {
+      window.history.pushState(null, '', '/');
+    }
+    setIsCncTestRoute(false);
+  }, []);
+
+  const cncCatalogItems = useMemo(
+    () =>
+      [...catalog]
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+        .map((c) => ({ name: c.name, category: c.category, price: c.price })),
+    [catalog]
+  );
+
   const activeTheme: ThemeKey =
     userTheme || normalizeLegacyTheme(settings.theme ?? null) || 'light';
   const isDarkTheme = activeTheme === 'steel';
@@ -391,7 +432,10 @@ export default function App() {
     if (!allowedTabs.includes(activeTab)) {
       setActiveTab(allowedTabs[0]);
     }
-  }, [allowedTabs, activeTab]);
+    if (cncTabActive && (!isEffectiveAdmin || !isCncTestAdmin)) {
+      setCncTabActive(false);
+    }
+  }, [allowedTabs, activeTab, cncTabActive, isEffectiveAdmin, isCncTestAdmin]);
 
   // Close notifications panel on outside click
   useEffect(() => {
@@ -1065,6 +1109,41 @@ export default function App() {
     };
   }, [authReady, uid, firebaseUser?.emailVerified, accessState, realRole, currentYear, ordersPageLimit]);
 
+  // 3b-admin. Strictly admin-only unpublished draft orders (/draftOrders)
+  useEffect(() => {
+    if (
+      !authReady ||
+      !uid ||
+      !firebaseUser?.emailVerified ||
+      accessState !== 'granted' ||
+      !isRealAdmin
+    ) {
+      setDraftOrders([]);
+      return;
+    }
+    const qDrafts = query(
+      collection(db, 'draftOrders'),
+      where('workspaceId', '==', WORKSPACE_ID),
+      limit(200)
+    );
+    const unsub = onSnapshot(
+      qDrafts,
+      (snap) => {
+        const list: OrderDoc[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<OrderDoc, 'id'>),
+          isAdminDraft: true,
+        }));
+        list.sort((a, b) => (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0));
+        setDraftOrders(list);
+      },
+      (err) => {
+        logFirestoreError(err, OperationType.LIST, 'draftOrders');
+      }
+    );
+    return () => unsub();
+  }, [authReady, uid, firebaseUser?.emailVerified, accessState, isRealAdmin]);
+
   // 3c. Compact 1-doc year archive read when Summary tab opens (replaces automatic 10k cross-year scan)
   useEffect(() => {
     if (
@@ -1638,6 +1717,12 @@ export default function App() {
     [activeOrders, currentYear]
   );
 
+  const visibleOrdersTabList = useMemo(() => {
+    if (!isEffectiveAdmin) return currentYearOrders;
+    const yearDrafts = draftOrders.filter((d) => d.year === currentYear);
+    return yearDrafts.length > 0 ? [...yearDrafts, ...currentYearOrders] : currentYearOrders;
+  }, [isEffectiveAdmin, draftOrders, currentYearOrders, currentYear]);
+
   const sortedYears = useMemo(
     () =>
       [...(settings.years?.length ? settings.years : DEFAULT_YEARS)].sort(
@@ -1836,17 +1921,23 @@ export default function App() {
       }
 
       try {
-        await updateDoc(doc(db, 'orders', existing.id), {
+        const targetCol = existing.isAdminDraft ? 'draftOrders' : 'orders';
+        await updateDoc(doc(db, targetCol, existing.id), {
           ...diffPatch,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `orders/${existing.id}`);
+        const targetCol = existing.isAdminDraft ? 'draftOrders' : 'orders';
+        handleFirestoreError(err, OperationType.UPDATE, `${targetCol}/${existing.id}`);
       }
-      void logActivity(
-        `შეასწორა შეკვეთა #${existing.orderNumber} — ${payload.clientName} (${formatGel(payload.totalCost)})`,
-        existing.orderNumber
-      ).catch(() => {});
+      if (!existing.isAdminDraft) {
+        void logActivity(
+          `შეასწორა შეკვეთა #${existing.orderNumber} — ${payload.clientName} (${formatGel(payload.totalCost)})`,
+          existing.orderNumber
+        ).catch(() => {});
+      } else {
+        showToast('მალული შეკვეთა განახლდა (მხოლოდ ადმინი)', 'success');
+      }
     } else {
       const maxExisting = orders
         .filter((o) => !o.deletedAt)
@@ -1966,15 +2057,21 @@ export default function App() {
       field === 'confirmed'
         ? { confirmed: nextVal, confirmedDate: nextDate, updatedAt: serverTimestamp() }
         : { completed: nextVal, completedDate: nextDate, updatedAt: serverTimestamp() };
+    const targetCol = order.isAdminDraft ? 'draftOrders' : 'orders';
     try {
-      await updateDoc(doc(db, 'orders', order.id), patch);
+      await updateDoc(doc(db, targetCol, order.id), patch);
     } catch (err) {
       reportActionError(
         err,
         OperationType.UPDATE,
-        `orders/${order.id}`,
+        `${targetCol}/${order.id}`,
         'სტატუსის განახლება ვერ მოხერხდა'
       );
+      return;
+    }
+
+    if (order.isAdminDraft) {
+      showToast('მალული შეკვეთის სტატუსი განახლდა', 'info');
       return;
     }
 
@@ -1993,9 +2090,258 @@ export default function App() {
     });
   };
 
+  const handleSendCncDraftToMainSite = async (payload: {
+    clientName: string;
+    phone: string;
+    email: string;
+    material: string;
+    sheetCount: number;
+    sheetUnitPrice: number;
+    cncCost: number;
+    totalCost: number;
+    createdDate: string;
+    note: string;
+    sourceOrderRef?: string;
+  }): Promise<{ ok: boolean; updated?: boolean; error?: string }> => {
+    if (!uid || !isRealAdmin) {
+      return { ok: false, error: 'მხოლოდ ადმინისტრატორს შეუძლია შეკვეთის გადაგზავნა.' };
+    }
+    const cleanName = clampStr(payload.clientName, 150);
+    if (!cleanName) {
+      return { ok: false, error: 'გთხოვთ მიუთითოთ დამკვეთის სახელი და გვარი.' };
+    }
+    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(payload.createdDate)
+      ? payload.createdDate
+      : getTodayIso();
+    const dateYear = safeDate.slice(0, 4);
+    const availableYears = settings.years?.length ? settings.years : DEFAULT_YEARS;
+    const safeYear = availableYears.includes(dateYear) ? dateYear : currentYear;
+
+    const cleanMaterial = clampStr(payload.material, 200) || 'უსახელო ფილა';
+    const cleanQty = clampNum(payload.sheetCount, 0, 10000);
+    const cleanUnitPrice = clampNum(payload.sheetUnitPrice, 0, 1000000);
+    const cleanCnc = clampNum(payload.cncCost, 0, 10000000);
+    const cleanTotal = clampNum(
+      payload.totalCost > 0 ? payload.totalCost : cleanQty * cleanUnitPrice + cleanCnc,
+      0,
+      100000000
+    );
+    const cleanSourceRef = clampStr(payload.sourceOrderRef || '', 64);
+
+    const existingDraft = cleanSourceRef
+      ? draftOrders.find((d) => (d.sourceOrderRef || '') === cleanSourceRef)
+      : undefined;
+
+    try {
+      if (existingDraft) {
+        const updatePayload: Record<string, unknown> = {
+          year: safeYear,
+          clientName: cleanName,
+          phone: clampStr(payload.phone, 60),
+          email: clampStr(payload.email, 150),
+          items: [
+            {
+              name: cleanMaterial,
+              qty: cleanQty,
+              unitPrice: cleanUnitPrice,
+              isCustom: cleanUnitPrice <= 0,
+            },
+          ],
+          cncCost: cleanCnc,
+          totalCost: cleanTotal,
+          manualTotal: false,
+          sourceOrderRef: cleanSourceRef,
+          note: clampStr(payload.note, 1000),
+          updatedAt: serverTimestamp(),
+        };
+        await updateDoc(doc(db, 'draftOrders', existingDraft.id), updatePayload);
+        return { ok: true, updated: true };
+      }
+
+      const draftId = generateSafeId('dft');
+      const createPayload: Record<string, unknown> = {
+        workspaceId: WORKSPACE_ID,
+        orderNumber: 0,
+        year: safeYear,
+        clientName: cleanName,
+        phone: clampStr(payload.phone, 60),
+        email: clampStr(payload.email, 150),
+        items: [
+          {
+            name: cleanMaterial,
+            qty: cleanQty,
+            unitPrice: cleanUnitPrice,
+            isCustom: cleanUnitPrice <= 0,
+          },
+        ],
+        cncCost: cleanCnc,
+        totalCost: cleanTotal,
+        manualTotal: false,
+        createdDate: safeDate,
+        confirmed: false,
+        confirmedDate: '',
+        completed: false,
+        completedDate: '',
+        needsInvoice: false,
+        taxId: '',
+        note: clampStr(payload.note, 1000),
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanSourceRef) {
+        createPayload.sourceOrderRef = cleanSourceRef;
+      }
+      await setDoc(doc(db, 'draftOrders', draftId), createPayload);
+      return { ok: true, updated: false };
+    } catch (err) {
+      logFirestoreError(err, OperationType.WRITE, 'draftOrders');
+      const code = (err as { code?: string })?.code;
+      return {
+        ok: false,
+        error: code
+          ? `მთავარ საიტზე გაგზავნა ვერ მოხერხდა (${code}).`
+          : 'მთავარ საიტზე გაგზავნა ვერ მოხერხდა.',
+      };
+    }
+  };
+
+  const handleActivateDraftOrder = async (draftOrder: OrderDoc) => {
+    if (!uid || !isRealAdmin || !draftOrder.isAdminDraft) return;
+    const maxExisting = activeOrders.reduce(
+      (m, o) => Math.max(m, Number.isFinite(Number(o.orderNumber)) ? Number(o.orderNumber) : 0),
+      0
+    );
+    const settingsRef = doc(db, 'settings', 'workspace');
+    const draftRef = doc(db, 'draftOrders', draftOrder.id);
+    const newOrderId = generateSafeId('ord');
+    let assignedNum: number | null = null;
+    let createdSettingsDoc = false;
+
+    try {
+      assignedNum = await runTransaction(db, async (tx) => {
+        createdSettingsDoc = false;
+        const draftSnap = await tx.get(draftRef);
+        if (!draftSnap.exists()) return null;
+        const dData = draftSnap.data() as Omit<OrderDoc, 'id'>;
+        const settingsSnap = await tx.get(settingsRef);
+        const currentSeq = settingsSnap.exists()
+          ? Number((settingsSnap.data() as Partial<WorkspaceSettings>).nextOrderSeq) || 1
+          : Number(settings.nextOrderSeq) || 1;
+        const nextNum = Math.max(currentSeq, maxExisting + 1);
+
+        const safeItems =
+          Array.isArray(dData.items) && dData.items.length > 0
+            ? dData.items.slice(0, 30).map((it) => ({
+                name: clampStr(it.name, 200) || 'უსახელო ფილა',
+                qty: clampNum(it.qty, 0, 10000),
+                unitPrice: clampNum(it.unitPrice, 0, 1000000),
+                isCustom: !!it.isCustom,
+              }))
+            : [{ name: 'უსახელო ფილა', qty: 1, unitPrice: 0, isCustom: true }];
+
+        const safeYear = /^\d{4}$/.test(dData.year || '') ? dData.year : currentYear;
+        const safeCreatedDate = /^\d{4}-\d{2}-\d{2}$/.test(dData.createdDate || '')
+          ? dData.createdDate
+          : getTodayIso();
+
+        tx.set(doc(db, 'orders', newOrderId), {
+          workspaceId: WORKSPACE_ID,
+          orderNumber: nextNum,
+          year: safeYear,
+          clientName: clampStr(dData.clientName, 150) || 'დამკვეთი',
+          phone: clampStr(dData.phone || '', 60),
+          email: clampStr(dData.email || '', 150),
+          items: safeItems,
+          cncCost: clampNum(dData.cncCost, 0, 10000000),
+          totalCost: clampNum(dData.totalCost, 0, 100000000),
+          manualTotal: !!dData.manualTotal,
+          createdDate: safeCreatedDate,
+          confirmed: !!dData.confirmed,
+          confirmedDate:
+            dData.confirmed && /^\d{4}-\d{2}-\d{2}$/.test(dData.confirmedDate || '')
+              ? dData.confirmedDate
+              : '',
+          completed: !!dData.completed,
+          completedDate:
+            dData.completed && /^\d{4}-\d{2}-\d{2}$/.test(dData.completedDate || '')
+              ? dData.completedDate
+              : '',
+          needsInvoice: !!dData.needsInvoice,
+          taxId: clampStr(dData.taxId || '', 40),
+          note: clampStr(dData.note || '', 1000),
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (settingsSnap.exists()) {
+          tx.update(settingsRef, {
+            nextOrderSeq: nextNum + 1,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(settingsRef, {
+            workspaceId: WORKSPACE_ID,
+            theme: settings.theme || 'light',
+            years: settings.years?.length ? settings.years : DEFAULT_YEARS,
+            rate1: typeof settings.rate1 === 'number' ? settings.rate1 : 15,
+            rate2: typeof settings.rate2 === 'number' ? settings.rate2 : 9,
+            seeded: !!settings.seeded,
+            nextOrderSeq: nextNum + 1,
+            updatedAt: serverTimestamp(),
+          });
+          createdSettingsDoc = true;
+        }
+
+        tx.delete(draftRef);
+        return nextNum;
+      });
+      if (createdSettingsDoc) {
+        setSettingsDocExists(true);
+      }
+    } catch (err) {
+      reportActionError(
+        err,
+        OperationType.WRITE,
+        `orders/${newOrderId}`,
+        'შეკვეთის გააქტიურება ვერ მოხერხდა'
+      );
+      return;
+    }
+
+    if (assignedNum === null) {
+      showToast('შეკვეთა უკვე გააქტიურებული ან წაშლილია', 'info');
+      return;
+    }
+
+    showToast(
+      `შეკვეთა #${assignedNum} გააქტიურდა და გამოჩნდა ბუღალტერთან და ოპერატორთან`,
+      'success'
+    );
+    void logActivity(
+      `გააქტიურა შეკვეთა #${assignedNum} — ${draftOrder.clientName} (${formatGel(draftOrder.totalCost)})`,
+      assignedNum
+    ).catch(() => {});
+  };
+
   const handleDeleteOrder = async (order: OrderDoc) => {
     if (!uid || !memberProfile) {
       toast.error('წაშლა ვერ მოხერხდა — სესია არ არის მზად');
+      return;
+    }
+    if (order.isAdminDraft) {
+      try {
+        await deleteDoc(doc(db, 'draftOrders', order.id));
+        showToast('მალული შეკვეთა წაიშალა', 'info');
+      } catch (err) {
+        reportActionError(
+          err,
+          OperationType.DELETE,
+          `draftOrders/${order.id}`,
+          'მალული შეკვეთის წაშლა ვერ მოხერხდა'
+        );
+      }
       return;
     }
     const deleterEmail = clampStr(firebaseUser?.email || '', 150).toLowerCase();
@@ -2040,15 +2386,24 @@ export default function App() {
       return;
     }
     const deleterEmail = clampStr(firebaseUser?.email || '', 150).toLowerCase();
+    const draftTargets = targets.filter((ord) => ord.isAdminDraft);
+    const regularTargets = targets.filter((ord) => !ord.isAdminDraft);
     try {
       const CHUNK_SIZE = 300;
-      for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
+      for (let i = 0; i < regularTargets.length; i += CHUNK_SIZE) {
         const batch = writeBatch(db);
-        for (const ord of targets.slice(i, i + CHUNK_SIZE)) {
+        for (const ord of regularTargets.slice(i, i + CHUNK_SIZE)) {
           batch.update(doc(db, 'orders', ord.id), {
             deletedAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+        }
+        await batch.commit();
+      }
+      for (let i = 0; i < draftTargets.length; i += CHUNK_SIZE) {
+        const batch = writeBatch(db);
+        for (const ord of draftTargets.slice(i, i + CHUNK_SIZE)) {
+          batch.delete(doc(db, 'draftOrders', ord.id));
         }
         await batch.commit();
       }
@@ -2062,11 +2417,11 @@ export default function App() {
       return;
     }
 
-    if (deleterEmail) {
+    if (deleterEmail && regularTargets.length > 0) {
       const AUDIT_CHUNK_SIZE = 300;
-      for (let i = 0; i < targets.length; i += AUDIT_CHUNK_SIZE) {
+      for (let i = 0; i < regularTargets.length; i += AUDIT_CHUNK_SIZE) {
         const auditBatch = writeBatch(db);
-        for (const ord of targets.slice(i, i + AUDIT_CHUNK_SIZE)) {
+        for (const ord of regularTargets.slice(i, i + AUDIT_CHUNK_SIZE)) {
           auditBatch.set(doc(db, 'trashAudit', ord.id), {
             workspaceId: WORKSPACE_ID,
             orderId: ord.id,
@@ -2087,8 +2442,10 @@ export default function App() {
 
     showToast(
       targets.length === 1
-        ? `შეკვეთა #${targets[0].orderNumber} გადავიდა ნაგავში (30 დღით)`
-        : `${targets.length} შეკვეთა გადავიდა ნაგავში (30 დღით)`,
+        ? draftTargets.length === 1
+          ? 'მალული შეკვეთა წაიშალა'
+          : `შეკვეთა #${targets[0].orderNumber} გადავიდა ნაგავში (30 დღით)`
+        : `${targets.length} შეკვეთა წაიშალა`,
       'info'
     );
   };
@@ -2287,6 +2644,7 @@ export default function App() {
     if (!visibleInFilter) {
       setOrderFilter(spam ? 'spam' : 'all');
     }
+    setCncTabActive(false);
     setActiveTab('orders');
     setHighlightedOrderNumber(orderNumber);
     setNotifDropdownOpen(false);
@@ -4142,6 +4500,25 @@ export default function App() {
     );
   }
 
+  // Strictly admin-only /cnc-test page
+  if (isCncTestRoute && isCncTestAdmin) {
+    return (
+      <React.Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-[#F4F6F8] text-[#0F172A] text-sm font-medium">
+            იტვირთება CNC ბლანკი...
+          </div>
+        }
+      >
+        <CncTestApp
+          onBack={closeCncTest}
+          catalogItems={cncCatalogItems}
+          onSendToMainSite={handleSendCncDraftToMainSite}
+        />
+      </React.Suspense>
+    );
+  }
+
   // Main Application Shell
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground">
@@ -4159,29 +4536,28 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
+              setCncTabActive(false);
               setActiveTab('orders');
               setOrderFilter('all');
             }}
             title="მთავარი გვერდი — ყველა შეკვეთა"
-            className="flex items-center gap-2.5 shrink-0 rounded-lg px-1.5 py-1 -ml-1.5 cursor-pointer transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="text-base font-bold tracking-tight text-foreground whitespace-nowrap shrink-0 rounded-md px-1.5 py-1 -ml-1.5 cursor-pointer transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <div className="size-8 rounded-lg brand-logo-box flex items-center justify-center shrink-0">
-              <Layers className="size-4" />
-            </div>
-            <span className="font-bold text-sm tracking-tight text-foreground whitespace-nowrap">
-              GEODECOR CNC
-            </span>
+            GeoDecor CNC
           </button>
 
           {/* Zone 2: Clean Single-Line Navigation Links */}
           <nav className="hidden md:flex items-center gap-1" aria-label="მთავარი მენიუ">
             {allowedTabs.map((tabKey) => {
-              const isActive = activeTab === tabKey;
+              const isActive = !cncTabActive && activeTab === tabKey;
               return (
                 <button
                   key={tabKey}
                   type="button"
-                  onClick={() => setActiveTab(tabKey)}
+                  onClick={() => {
+                    setCncTabActive(false);
+                    setActiveTab(tabKey);
+                  }}
                   className={`h-8 px-3 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     isActive
                       ? 'nav-tab-active'
@@ -4192,6 +4568,19 @@ export default function App() {
                 </button>
               );
             })}
+            {isEffectiveAdmin && isCncTestAdmin && (
+              <button
+                type="button"
+                onClick={() => setCncTabActive(true)}
+                className={`h-8 px-3 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  cncTabActive
+                    ? 'nav-tab-active'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-muted'
+                }`}
+              >
+                CNC ბლანკი
+              </button>
+            )}
           </nav>
 
           {/* Zone 3: Online Users + Year Selector + Notifications + Account Menu */}
@@ -4568,12 +4957,15 @@ export default function App() {
         {/* Mobile Nav (only on small screens) */}
         <nav className="flex md:hidden items-center gap-1.5 px-4 pb-2.5 overflow-x-auto">
           {allowedTabs.map((tabKey) => {
-            const isActive = activeTab === tabKey;
+            const isActive = !cncTabActive && activeTab === tabKey;
             return (
               <button
                 key={tabKey}
                 type="button"
-                onClick={() => setActiveTab(tabKey)}
+                onClick={() => {
+                  setCncTabActive(false);
+                  setActiveTab(tabKey);
+                }}
                 className={`h-9 px-3.5 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'bg-primary text-primary-foreground'
@@ -4584,93 +4976,129 @@ export default function App() {
               </button>
             );
           })}
+          {isEffectiveAdmin && isCncTestAdmin && (
+            <button
+              type="button"
+              onClick={() => setCncTabActive(true)}
+              className={`h-9 px-3.5 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 ${
+                cncTabActive
+                  ? 'bg-primary text-primary-foreground'
+                  : 'bg-secondary text-secondary-foreground'
+              }`}
+            >
+              CNC ბლანკი
+            </button>
+          )}
         </nav>
       </header>
 
       {/* Main Content Container */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 pb-24 print:max-w-none print:p-0 print:m-0">
-        {activeTab === 'orders' && (
-          <OrdersTab
-            currentYear={currentYear}
-            orders={currentYearOrders}
-            allActiveOrders={activeOrders}
-            filter={orderFilter}
-            onFilterChange={setOrderFilter}
-            isAdmin={isEffectiveAdmin}
-            hasLocalStorageBackup={hasLegacyBackup}
-            highlightedOrderNumber={highlightedOrderNumber}
-            onOpenNewOrder={() => {
-              setEditingOrder(null);
-              setOrderModalOpen(true);
-            }}
-            onEditOrder={(order) => {
-              setEditingOrder(order);
-              setOrderModalOpen(true);
-            }}
-            onQuickToggleStatus={(order, field) => void handleQuickToggleOrderStatus(order, field)}
-            onDeleteOrder={(order) => void handleDeleteOrder(order)}
-            onBulkDeleteOrders={(list) => void handleBulkDeleteOrders(list)}
-            onRestoreFromSpam={(order) => void handleRestoreOrderFromSpam(order)}
-            onClearSpam={(spamList) => void handleClearSpamOrders(spamList)}
-            onImportLocalStorage={() => void handleImportFromLocalStorage()}
-            onImportExcelOrders={handleImportExcelOrders}
-            onRollbackImportedOrders={handleRollbackImportedOrders}
-            onToast={showToast}
-            seedingBusy={seedingBusy}
-            hasMoreOrders={orders.length >= ordersPageLimit && ordersPageLimit < WORKSPACE_LIMITS.orders}
-            ordersPageLimit={ordersPageLimit}
-            onLoadMoreOrders={() =>
-              setOrdersPageLimit((prev) => Math.min(WORKSPACE_LIMITS.orders, prev + ORDERS_PAGE_SIZE))
+        {cncTabActive && isEffectiveAdmin && isCncTestAdmin ? (
+          <React.Suspense
+            fallback={
+              <div className="rounded-xl border border-border bg-card p-10 text-center text-sm text-muted-foreground">
+                იტვირთება CNC ბლანკი...
+              </div>
             }
-          />
-        )}
+          >
+            <CncTestApp
+              embedded
+              catalogItems={cncCatalogItems}
+              onSendToMainSite={handleSendCncDraftToMainSite}
+            />
+          </React.Suspense>
+        ) : (
+          <>
+            {activeTab === 'orders' && (
+              <OrdersTab
+                currentYear={currentYear}
+                orders={visibleOrdersTabList}
+                allActiveOrders={activeOrders}
+                filter={orderFilter}
+                onFilterChange={setOrderFilter}
+                isAdmin={isEffectiveAdmin}
+                hasLocalStorageBackup={hasLegacyBackup}
+                highlightedOrderNumber={highlightedOrderNumber}
+                onOpenNewOrder={() => {
+                  setEditingOrder(null);
+                  setOrderModalOpen(true);
+                }}
+                onEditOrder={(order) => {
+                  setEditingOrder(order);
+                  setOrderModalOpen(true);
+                }}
+                onActivateDraft={
+                  isEffectiveAdmin
+                    ? (order) => void handleActivateDraftOrder(order)
+                    : undefined
+                }
+                onQuickToggleStatus={(order, field) => void handleQuickToggleOrderStatus(order, field)}
+                onDeleteOrder={(order) => void handleDeleteOrder(order)}
+                onBulkDeleteOrders={(list) => void handleBulkDeleteOrders(list)}
+                onRestoreFromSpam={(order) => void handleRestoreOrderFromSpam(order)}
+                onClearSpam={(spamList) => void handleClearSpamOrders(spamList)}
+                onImportLocalStorage={() => void handleImportFromLocalStorage()}
+                onImportExcelOrders={handleImportExcelOrders}
+                onRollbackImportedOrders={handleRollbackImportedOrders}
+                onToast={showToast}
+                seedingBusy={seedingBusy}
+                hasMoreOrders={orders.length >= ordersPageLimit && ordersPageLimit < WORKSPACE_LIMITS.orders}
+                ordersPageLimit={ordersPageLimit}
+                onLoadMoreOrders={() =>
+                  setOrdersPageLimit((prev) => Math.min(WORKSPACE_LIMITS.orders, prev + ORDERS_PAGE_SIZE))
+                }
+              />
+            )}
 
-        {activeTab === 'catalog' && allowedTabs.includes('catalog') && (
-          <CatalogTab
-            catalog={catalog}
-            canEdit={isEffectiveAdmin || effectiveRole === 'accountant'}
-            onSaveItem={handleSaveCatalogItem}
-            onDeleteItem={handleDeleteCatalogItem}
-            onSeedCatalog={handleSeedCatalogOnly}
-            seedingBusy={seedingBusy}
-          />
-        )}
+            {activeTab === 'catalog' && allowedTabs.includes('catalog') && (
+              <CatalogTab
+                catalog={catalog}
+                canEdit={isEffectiveAdmin || effectiveRole === 'accountant'}
+                onSaveItem={handleSaveCatalogItem}
+                onDeleteItem={handleDeleteCatalogItem}
+                onSeedCatalog={handleSeedCatalogOnly}
+                seedingBusy={seedingBusy}
+              />
+            )}
 
-        {activeTab === 'summary' && allowedTabs.includes('summary') && (
-          <SummaryTab
-            currentYear={currentYear}
-            canEdit={isEffectiveAdmin}
-            orders={summaryOrders}
-            yearArchive={yearArchive}
-            activeOrderCountInYear={currentYearOrders.length}
-            hasMoreOrdersInYear={orders.length >= ordersPageLimit}
-            rateSlots={getSummaryRateSlots(settings)}
-            archiving={archivingYear}
-            checkingCrossYear={checkingCrossYear}
-            crossYearChecked={crossYearCheckedYear === currentYear}
-            onUpdateRateSettings={handleUpdateRateSettings}
-            onExportYearExcel={handleExportYearExcel}
-            onArchiveYear={handleArchiveYear}
-            onCheckCrossYear={handleCheckCrossYearSummary}
-          />
-        )}
+            {activeTab === 'summary' && allowedTabs.includes('summary') && (
+              <SummaryTab
+                currentYear={currentYear}
+                canEdit={isEffectiveAdmin}
+                orders={summaryOrders}
+                yearArchive={yearArchive}
+                activeOrderCountInYear={currentYearOrders.length}
+                hasMoreOrdersInYear={orders.length >= ordersPageLimit}
+                rateSlots={getSummaryRateSlots(settings)}
+                archiving={archivingYear}
+                checkingCrossYear={checkingCrossYear}
+                crossYearChecked={crossYearCheckedYear === currentYear}
+                onUpdateRateSettings={handleUpdateRateSettings}
+                onExportYearExcel={handleExportYearExcel}
+                onArchiveYear={handleArchiveYear}
+                onCheckCrossYear={handleCheckCrossYearSummary}
+              />
+            )}
 
-        {activeTab === 'inventory' && allowedTabs.includes('inventory') && (
-          <InventoryTab
-            inventory={inventory}
-            requisitions={requisitions}
-            onAdjustQty={handleAdjustInventoryQty}
-            onAddTool={handleAddTool}
-            onUpdateTool={handleUpdateTool}
-            onDeleteTool={handleDeleteTool}
-            onAddRequisition={handleAddRequisition}
-            onUpdateRequisitionQty={handleUpdateRequisitionQty}
-            onDeleteRequisition={handleDeleteRequisition}
-            onClearRequisitions={handleClearRequisitions}
-            onImportExcelInventory={handleImportInventoryRows}
-            onToast={showToast}
-            seedingBusy={seedingBusy}
-          />
+            {activeTab === 'inventory' && allowedTabs.includes('inventory') && (
+              <InventoryTab
+                inventory={inventory}
+                requisitions={requisitions}
+                onAdjustQty={handleAdjustInventoryQty}
+                onAddTool={handleAddTool}
+                onUpdateTool={handleUpdateTool}
+                onDeleteTool={handleDeleteTool}
+                onAddRequisition={handleAddRequisition}
+                onUpdateRequisitionQty={handleUpdateRequisitionQty}
+                onDeleteRequisition={handleDeleteRequisition}
+                onClearRequisitions={handleClearRequisitions}
+                onImportExcelInventory={handleImportInventoryRows}
+                onToast={showToast}
+                seedingBusy={seedingBusy}
+              />
+            )}
+          </>
         )}
       </main>
 
@@ -4683,6 +5111,7 @@ export default function App() {
         allOrders={activeOrders}
         onClose={() => setOrderModalOpen(false)}
         onSave={handleSaveOrder}
+        onActivateDraft={isEffectiveAdmin ? handleActivateDraftOrder : undefined}
       />
 
       {/* Add Year Dialog */}
