@@ -4,8 +4,9 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
+  getDocs,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -13,7 +14,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { CheckCircle2, AlertCircle, ArrowLeft } from 'lucide-react';
+import { CheckCircle2, AlertCircle, ArrowLeft, FilePlus2, ClipboardList, Images } from 'lucide-react';
 import { auth, db, logFirestoreError, OperationType } from '../firebase';
 import {
   ADMIN_EMAIL,
@@ -223,7 +224,7 @@ function CncTestShell({
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const remoteMetaRef = useRef<Map<string, RemoteOrderMeta>>(new Map());
-  const migratedOrderIdsRef = useRef<Set<string>>(new Set());
+  const knownRemoteIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
@@ -243,18 +244,22 @@ function CncTestShell({
       (authUser.email || '').toLowerCase() === ADMIN_EMAIL.toLowerCase(),
   );
 
-  // Live Firestore sync for saved CNC orders (with one-time auto-migration of local orders)
+  // One-time Firestore read for saved CNC orders (no live listener, no background auto-writes)
   useEffect(() => {
     if (!authUser || !canSyncFirestore) return;
-    setOrdersLoading(true);
-    const q = query(
-      collection(db, 'cncOrders'),
-      where('workspaceId', '==', WORKSPACE_ID),
-      limit(200),
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
+    let cancelled = false;
+
+    const loadOrdersFromCloud = async () => {
+      setOrdersLoading(true);
+      try {
+        const q = query(
+          collection(db, 'cncOrders'),
+          where('workspaceId', '==', WORKSPACE_ID),
+          limit(200),
+        );
+        const snap = await getDocs(q);
+        if (cancelled) return;
+
         const remoteIds = new Set<string>();
         const remoteOrders: CncOrder[] = [];
         const nextMeta = new Map<string, RemoteOrderMeta>();
@@ -316,40 +321,33 @@ function CncTestShell({
         });
 
         remoteMetaRef.current = nextMeta;
+        knownRemoteIdsRef.current = new Set(remoteIds);
 
-        // Auto-migrate any local-only saved CNC orders once to Firestore
+        // Keep any local-only saved orders visible without silently writing them to Firestore
         const localOnly = loadSavedOrders().filter((item) => {
           const safeId = toSafeOrderId(item.id);
-          return !remoteIds.has(safeId) && !migratedOrderIdsRef.current.has(safeId);
+          return !remoteIds.has(safeId);
         });
-
-        if (localOnly.length > 0) {
-          localOnly.forEach((item) => {
-            const safeId = toSafeOrderId(item.id);
-            migratedOrderIdsRef.current.add(safeId);
-            const payload = buildOrderCreatePayload(
-              { ...item, id: safeId, ownerEmail: authUser.email || item.ownerEmail || '' },
-              authUser.uid,
-            );
-            void setDoc(doc(db, 'cncOrders', safeId), payload).catch((err) => {
-              logFirestoreError(err, OperationType.CREATE, `cncOrders/${safeId}`);
-            });
-          });
-        }
 
         const merged = [...remoteOrders, ...localOnly];
         merged.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
         setOrders(merged);
         saveOrders(merged);
-        setOrdersLoading(false);
-      },
-      (err) => {
-        logFirestoreError(err, OperationType.LIST, 'cncOrders');
-        setOrdersLoading(false);
-      },
-    );
+      } catch (err) {
+        if (!cancelled) {
+          logFirestoreError(err, OperationType.LIST, 'cncOrders');
+        }
+      } finally {
+        if (!cancelled) {
+          setOrdersLoading(false);
+        }
+      }
+    };
 
-    return unsub;
+    void loadOrdersFromCloud();
+    return () => {
+      cancelled = true;
+    };
   }, [authUser, canSyncFirestore]);
 
   // Scope A4 landscape @page and print rules exclusively while /cnc-test is mounted
@@ -374,7 +372,7 @@ function CncTestShell({
     const timer = window.setTimeout(() => {
       try {
         localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
-        setDraftSavedLabel('მონახაზი შენახულია');
+        setDraftSavedLabel('ლოკალური მონახაზი შენახულია');
       } catch {
         // Ignore storage errors
       }
@@ -453,9 +451,18 @@ function CncTestShell({
         saveOrders(nextOrders);
 
         if (authUser && canSyncFirestore) {
-          const meta = remoteMetaRef.current.get(safeId);
-          if (meta) {
-            await updateDoc(doc(db, 'cncOrders', safeId), {
+          const orderRef = doc(db, 'cncOrders', safeId);
+          let existsRemotely =
+            remoteMetaRef.current.has(safeId) || knownRemoteIdsRef.current.has(safeId);
+          if (!existsRemotely) {
+            const snap = await getDoc(orderRef);
+            existsRemotely = snap.exists();
+            if (existsRemotely) {
+              knownRemoteIdsRef.current.add(safeId);
+            }
+          }
+          if (existsRemotely) {
+            await updateDoc(orderRef, {
               customerName: updatedOrder.customerName,
               customerPhone: updatedOrder.customerPhone,
               customerEmail: updatedOrder.customerEmail,
@@ -481,10 +488,8 @@ function CncTestShell({
               updatedAt: serverTimestamp(),
             });
           } else {
-            await setDoc(
-              doc(db, 'cncOrders', safeId),
-              buildOrderCreatePayload(updatedOrder, authUser.uid),
-            );
+            await setDoc(orderRef, buildOrderCreatePayload(updatedOrder, authUser.uid));
+            knownRemoteIdsRef.current.add(safeId);
           }
         }
         showToast('ok', `შეკვეთა ${currentDraft.editingOrderNumber} განახლდა.`);
@@ -529,11 +534,11 @@ function CncTestShell({
         saveOrders(nextOrders);
 
         if (authUser && canSyncFirestore) {
-          migratedOrderIdsRef.current.add(orderId);
           await setDoc(
             doc(db, 'cncOrders', orderId),
             buildOrderCreatePayload(newOrder, authUser.uid),
           );
+          knownRemoteIdsRef.current.add(orderId);
         }
         showToast('ok', `შეკვეთა ${orderNumber} შენახულია.`);
       }
@@ -584,6 +589,7 @@ function CncTestShell({
     if (authUser && canSyncFirestore) {
       const safeId = toSafeOrderId(orderId);
       remoteMetaRef.current.delete(safeId);
+      knownRemoteIdsRef.current.delete(safeId);
       try {
         await deleteDoc(doc(db, 'cncOrders', safeId));
       } catch (err) {
@@ -635,10 +641,10 @@ function CncTestShell({
     setDraftSavedLabel('');
   };
 
-  const navItems: { id: AppTab; label: string }[] = [
-    { id: 'new', label: 'ახალი შეკვეთა' },
-    { id: 'orders', label: 'შეკვეთები' },
-    { id: 'photos', label: 'ფოტოები' },
+  const navItems: { id: AppTab; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }[] = [
+    { id: 'new', label: 'ახალი შეკვეთა', icon: FilePlus2 },
+    { id: 'orders', label: 'შეკვეთები', icon: ClipboardList, count: orders.length || undefined },
+    { id: 'photos', label: 'ფოტოები', icon: Images },
   ];
 
   const contentBody = (
@@ -690,9 +696,9 @@ function CncTestShell({
 
   if (embedded) {
     return (
-      <section className="cnc-test-root space-y-6 print:space-y-0">
-        <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
+      <section className="cnc-test-root space-y-5 print:space-y-0">
+        <div className="no-print flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-border">
+          <div className="pb-3">
             <h1 className="text-xl font-semibold tracking-tight text-foreground">
               CNC ბლანკი
             </h1>
@@ -700,25 +706,35 @@ function CncTestShell({
               A4 შეკვეთის ფურცლის მომზადება, კვადრატულობის დათვლა და ფილებზე ჩალაგება
             </p>
           </div>
-          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-muted border border-border self-start sm:self-auto overflow-x-auto max-w-full">
+          <nav
+            aria-label="CNC განყოფილებები"
+            className="flex items-center gap-5 -mb-px overflow-x-auto max-w-full"
+          >
             {navItems.map((item) => {
               const active = activeTab === item.id;
+              const Icon = item.icon;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`h-8 px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 pb-3 pt-1 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
-                      ? 'bg-card text-foreground shadow-sm border border-border/70'
-                      : 'text-muted-foreground hover:text-foreground'
+                      ? 'border-primary text-foreground font-semibold'
+                      : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
                   }`}
                 >
-                  {item.label}
+                  <Icon className={`w-3.5 h-3.5 ${active ? 'text-primary' : 'opacity-70'}`} />
+                  <span>{item.label}</span>
+                  {typeof item.count === 'number' && (
+                    <span className="text-[11px] text-muted-foreground font-mono tabular-nums ml-0.5">
+                      {item.count}
+                    </span>
+                  )}
                 </button>
               );
             })}
-          </div>
+          </nav>
         </div>
         <div className="print:p-0">{contentBody}</div>
         {toastEl}

@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Download,
   LayoutGrid,
   RotateCcw,
@@ -12,7 +15,8 @@ import { DimensionUnit } from '../lib/dimensionStats';
 import {
   buildNestedSheetSvg,
   extractNestingParts,
-  runSheetNesting,
+  NestingMode,
+  packSheets,
 } from '../lib/sheetNesting';
 import { downloadTextFile } from '../lib/cadExport';
 
@@ -52,6 +56,24 @@ const UNIT_OPTIONS: { id: DimensionUnit; label: string }[] = [
   { id: 'm', label: 'მ' },
 ];
 
+const MODE_OPTIONS: { id: NestingMode; label: string; title: string }[] = [
+  {
+    id: 'guillotine',
+    label: 'Guillotine',
+    title: 'სწორხაზოვანი ზოლების/ბლოკების ჩალაგება (ფორმატულ ხერხთან მიახლოებული)',
+  },
+  {
+    id: 'common_cut',
+    label: 'Common Cut',
+    title: 'იგივე ზომის/ორიენტაციის მეზობელ დეტალებს შორის ერთი საერთო ფრეზის გასვლა',
+  },
+  {
+    id: 'optimizer',
+    label: 'Cutting Optimiser',
+    title: '4 ვარიანტის შედარება (Guillotine / MaxRects) მინიმალური ფილებისთვის და ნარჩენისთვის',
+  },
+];
+
 export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
   dimensionNotes,
   parts,
@@ -73,10 +95,13 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
   };
   const [trimMm, setTrimMm] = useState<number>(10);
   const [kerfMm, setKerfMm] = useState<number>(6);
+  const [bsuiteOffsetMm, setBsuiteOffsetMm] = useState<number>(0);
+  const [nestingMode, setNestingMode] = useState<NestingMode>('guillotine');
   const [allowRotate, setAllowRotate] = useState<boolean>(true);
   const [overrideW, setOverrideW] = useState<number | null>(null);
   const [overrideH, setOverrideH] = useState<number | null>(null);
   const [syncedNotice, setSyncedNotice] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
 
   React.useEffect(() => {
     setOverrideW(null);
@@ -96,14 +121,20 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
 
   const result = useMemo(
     () =>
-      runSheetNesting(inputParts, {
-        sheetWidthMm: activeWidthMm,
-        sheetHeightMm: activeHeightMm,
-        trimMm,
-        kerfMm,
-        allowRotate,
-      }),
-    [inputParts, activeWidthMm, activeHeightMm, trimMm, kerfMm, allowRotate],
+      packSheets(
+        inputParts,
+        {
+          sheetWidth: activeWidthMm,
+          sheetHeight: activeHeightMm,
+          trim: trimMm,
+          kerf: kerfMm,
+          rotate90Enabled: allowRotate,
+          bsuiteOffsetMm,
+          materialName,
+        },
+        nestingMode,
+      ),
+    [inputParts, activeWidthMm, activeHeightMm, trimMm, kerfMm, allowRotate, nestingMode, bsuiteOffsetMm, materialName],
   );
 
   const handleWidthChange = (raw: string) => {
@@ -130,30 +161,92 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
     window.setTimeout(() => setSyncedNotice(false), 1800);
   };
 
+  const hasAnyParts = inputParts.length > 0 || result.unplaced.length > 0;
+  if (!hasAnyParts) {
+    return null;
+  }
+
   return (
-    <section className="no-print bg-card border border-border rounded-xl overflow-hidden">
-      {/* Header */}
-      <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <LayoutGrid className="w-4 h-4 text-primary shrink-0" />
-          <h2 className="text-xs font-semibold text-foreground whitespace-nowrap">
-            ფილებზე ავტომატური ჩალაგება
-          </h2>
-          {result.sheets.length > 0 && (
-            <span className="text-[11px] font-mono tabular-nums text-primary font-semibold whitespace-nowrap">
-              {result.sheets.length} ფილა · {result.overallUtilizationPct.toFixed(1)}%
-            </span>
-          )}
+    <section className="no-print bg-card border border-border rounded-lg overflow-hidden">
+      {/* Compact Collapsible Header */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => setIsExpanded((prev) => !prev)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setIsExpanded((prev) => !prev);
+          }
+        }}
+        className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 cursor-pointer hover:bg-muted/40 transition-colors ${
+          isExpanded ? 'border-b border-border' : ''
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <LayoutGrid className="w-3.5 h-3.5 text-primary shrink-0" />
+            <h2 className="text-xs font-semibold text-foreground whitespace-nowrap">
+              ფილებზე ჩალაგება
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-muted-foreground">
+            {result.sheets.length > 0 ? (
+              <>
+                <span className="font-semibold text-primary">
+                  {result.sheets.length} ფილა
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{result.overallUtilizationPct.toFixed(0)}%</span>
+                <span aria-hidden="true">·</span>
+                <span>ნარჩ. {result.wastePct.toFixed(0)}%</span>
+              </>
+            ) : (
+              <span>არ ეტევა</span>
+            )}
+            {result.unplaced.length > 0 && (
+              <span
+                className="inline-flex items-center gap-0.5 font-sans font-medium"
+                style={{ color: 'var(--status-danger)' }}
+              >
+                <AlertCircle className="w-3 h-3" />
+                {result.unplaced.reduce((s, u) => s + u.qty, 0)}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <div className="inline-flex rounded-md border border-border p-0.5 bg-muted">
+          {!readOnly && onApplySheetCount && result.sheets.length > 0 && !isExpanded && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleApplySheetCount();
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-primary/10 hover:bg-primary/20 text-primary text-[10.5px] font-medium transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {syncedNotice ? <Check className="w-3 h-3" /> : null}
+              <span>
+                {syncedNotice
+                  ? 'განახლდა'
+                  : sheetCount === result.sheets.length
+                    ? `ბლანკშია: ${result.sheets.length}`
+                    : `გადატანა (${result.sheets.length})`}
+              </span>
+            </button>
+          )}
+          <div
+            className="inline-flex rounded border border-border p-0.5 bg-muted"
+            onClick={(e) => e.stopPropagation()}
+          >
             {UNIT_OPTIONS.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => setInputUnit(opt.id)}
-                className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-1.5 py-0.5 text-[10.5px] font-medium rounded-sm transition-colors whitespace-nowrap cursor-pointer ${
                   inputUnit === opt.id
                     ? 'bg-primary text-primary-foreground'
                     : 'text-muted-foreground hover:text-foreground'
@@ -163,14 +256,24 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
               </button>
             ))}
           </div>
+          <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground whitespace-nowrap">
+            <span className="hidden sm:inline">{isExpanded ? 'ჩაკეცვა' : 'გამოშლა'}</span>
+            {isExpanded ? (
+              <ChevronUp className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" />
+            )}
+          </span>
         </div>
       </div>
 
-      {/* Parameter Bar */}
-      <div className="px-4 py-3 bg-muted/40 border-b border-border flex flex-wrap items-end gap-3 text-xs">
-        <div className="w-[105px]">
-          <label className="block text-[10px] font-medium text-muted-foreground mb-1">
-            ფილის სიგანე (მმ)
+      {isExpanded && (
+        <>
+          {/* Compact Parameter Bar */}
+          <div className="px-3 py-2 bg-muted/40 border-b border-border flex flex-wrap items-end gap-2 text-xs">
+            <div className="w-[88px]">
+              <label className="block text-[9.5px] font-medium text-muted-foreground mb-0.5">
+                სიგანე (მმ)
           </label>
           <input
             type="number"
@@ -178,13 +281,13 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
             max={6000}
             value={activeWidthMm}
             onChange={(e) => handleWidthChange(e.target.value)}
-            className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-background text-foreground border border-input rounded-md focus:outline-none focus:border-primary"
+            className="w-full px-2 py-1 text-[11px] font-mono tabular-nums bg-background text-foreground border border-input rounded focus:outline-none focus:border-primary"
           />
         </div>
 
-        <div className="w-[105px]">
-          <label className="block text-[10px] font-medium text-muted-foreground mb-1">
-            ფილის სიმაღლე (მმ)
+        <div className="w-[88px]">
+          <label className="block text-[9.5px] font-medium text-muted-foreground mb-0.5">
+            სიმაღლე (მმ)
           </label>
           <input
             type="number"
@@ -192,13 +295,13 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
             max={6000}
             value={activeHeightMm}
             onChange={(e) => handleHeightChange(e.target.value)}
-            className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-background text-foreground border border-input rounded-md focus:outline-none focus:border-primary"
+            className="w-full px-2 py-1 text-[11px] font-mono tabular-nums bg-background text-foreground border border-input rounded focus:outline-none focus:border-primary"
           />
         </div>
 
-        <div className="w-[100px]">
-          <label className="block text-[10px] font-medium text-muted-foreground mb-1">
-            ტარცოვკა (მმ)
+        <div className="w-[80px]">
+          <label className="block text-[9.5px] font-medium text-muted-foreground mb-0.5">
+            ტარცოვკა
           </label>
           <input
             type="number"
@@ -206,14 +309,14 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
             max={200}
             value={trimMm}
             onChange={(e) => setTrimMm(Math.max(0, Math.min(200, Number(e.target.value) || 0)))}
-            className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-background text-foreground border border-input rounded-md focus:outline-none focus:border-primary"
+            className="w-full px-2 py-1 text-[11px] font-mono tabular-nums bg-background text-foreground border border-input rounded focus:outline-none focus:border-primary"
             title="კიდეებზე ჩამოსაჭრელი არე მთლიან ლისტზე"
           />
         </div>
 
-        <div className="w-[105px]">
-          <label className="block text-[10px] font-medium text-muted-foreground mb-1">
-            ფრეზის სისქე (მმ)
+        <div className="w-[80px]">
+          <label className="block text-[9.5px] font-medium text-muted-foreground mb-0.5">
+            ფრეზი (მმ)
           </label>
           <input
             type="number"
@@ -221,8 +324,29 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
             max={100}
             value={kerfMm}
             onChange={(e) => setKerfMm(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
-            className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-background text-foreground border border-input rounded-md focus:outline-none focus:border-primary"
+            className="w-full px-2 py-1 text-[11px] font-mono tabular-nums bg-background text-foreground border border-input rounded focus:outline-none focus:border-primary"
             title="დეტალებს შორის დაცილება (ფრეზის დიამეტრი)"
+          />
+        </div>
+
+        <div className="w-[104px]">
+          <label
+            className="block text-[9.5px] font-medium text-muted-foreground mb-0.5 whitespace-nowrap"
+            title="bSuite-თან რეალური ფილების რაოდენობის დასამთხვევად (დამატება/კლება მმ-ში)"
+          >
+            bSuite კორექცია (მმ)
+          </label>
+          <input
+            type="number"
+            min={-50}
+            max={200}
+            value={bsuiteOffsetMm}
+            onChange={(e) => {
+              const raw = Number(e.target.value);
+              setBsuiteOffsetMm(Number.isFinite(raw) ? Math.max(-50, Math.min(200, raw)) : 0);
+            }}
+            className="w-full px-2 py-1 text-[11px] font-mono tabular-nums bg-background text-foreground border border-input rounded focus:outline-none focus:border-primary"
+            title="bSuite კორექცია (მმ) — ემატება ფრეზის დაცილებას რეალურ რაოდენობასთან დასაახლოებლად"
           />
         </div>
 
@@ -239,6 +363,28 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
           <RotateCw className="w-3.5 h-3.5" />
           <span>ბრუნვა 90°</span>
         </button>
+
+        <div
+          className="inline-flex items-center rounded-md border border-border bg-background p-0.5"
+          role="group"
+          aria-label="ჩალაგების რეჟიმი"
+        >
+          {MODE_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setNestingMode(opt.id)}
+              title={opt.title}
+              className={`px-2 py-1 text-[10.5px] font-medium rounded-sm transition-colors whitespace-nowrap cursor-pointer ${
+                nestingMode === opt.id
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
 
         {hasCustomSize && (
           <button
@@ -272,20 +418,50 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
 
       {/* Live usable area hint */}
       <div className="px-4 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <span className="font-mono tabular-nums">
-          სამუშაო არე (ტარცოვკის შიგნით):{' '}
-          <strong className="text-foreground">
-            {result.usableWidthMm}×{result.usableHeightMm} მმ
-          </strong>
-          {trimMm > 0 ? ` (კიდე: ${trimMm} მმ)` : ''} · დაცილება:{' '}
-          <strong className="text-foreground">{kerfMm} მმ</strong>
+        <span className="font-mono tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span>
+            სამუშაო არე (ტარცოვკის შიგნით):{' '}
+            <strong className="text-foreground">
+              {result.usableWidthMm}×{result.usableHeightMm} მმ
+            </strong>
+            {trimMm > 0 ? ` (კიდე: ${trimMm} მმ)` : ''} · დაცილება:{' '}
+            <strong className="text-foreground">{result.effectiveKerfMm ?? kerfMm} მმ</strong>
+            {bsuiteOffsetMm !== 0 ? ` (${bsuiteOffsetMm > 0 ? '+' : ''}${bsuiteOffsetMm} კორ.)` : ''}
+          </span>
+          {nestingMode === 'common_cut' &&
+            (result.warningFlag || result.commonCutWarning?.hasVeneer) && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-sans font-medium"
+                style={{
+                  backgroundColor: 'var(--status-warn-bg)',
+                  borderColor: 'var(--status-warn-border, var(--border))',
+                  color: 'var(--status-warn)',
+                }}
+                title="Common Cut რეჟიმში პატარა დეტალები ან შპონიანი ფილა საჭიროებს სიფრთხილეს"
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span>
+                  {[
+                    result.warningFlag
+                      ? `სიგანე/სიმაღლე < 250 მმ (${result.commonCutWarning.smallPartCount} ც.)`
+                      : null,
+                    result.commonCutWarning.hasVeneer ? 'შპონიანი ფილა' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </span>
+            )}
         </span>
         {result.sheets.length > 0 && (
           <span className="font-mono tabular-nums">
             ჩალაგებულია: <strong className="text-foreground">{result.totalPlacedPieces}</strong>/
             {result.totalInputPieces} ც. · ფართობი:{' '}
             <strong className="text-foreground">{result.totalPartsAreaSqm.toFixed(2)} მ²</strong> ·
-            ნარჩენი: <strong className="text-foreground">{result.wastePct.toFixed(1)}%</strong>
+            ნარჩენი: <strong className="text-foreground">{result.wastePercent.toFixed(1)}%</strong>{' '}
+            <span className="font-sans text-[10.5px] opacity-80">
+              · სავარაუდო (bSuite-თან დასაახლოებლად)
+            </span>
           </span>
         )}
       </div>
@@ -340,7 +516,8 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
                     <div className="font-semibold text-foreground tabular-nums">
                       ფილა #{sheet.index}{' '}
                       <span className="font-normal font-mono text-muted-foreground">
-                        ({sheet.parts.length} ც. · {sheet.utilizationPct.toFixed(1)}%)
+                        ({sheet.parts.length} ც. · {sheet.utilizationPct.toFixed(1)}% · ნარჩ.{' '}
+                        {sheet.wastePct.toFixed(1)}%)
                       </span>
                     </div>
                     <button
@@ -390,33 +567,33 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
                         strokeDasharray={`${Math.max(12, sheet.widthMm * 0.01)} ${Math.max(8, sheet.widthMm * 0.007)}`}
                       />
 
-                      {/* Placed parts */}
+                      {/* Placed parts (rendered strictly from real x, y, w, h) */}
                       {sheet.parts.map((p, pIdx) => {
                         const palette = getPartColor(p.refNum, pIdx);
-                        const minDim = Math.min(p.widthMm, p.heightMm);
+                        const minDim = Math.min(p.w, p.h);
                         const fontSize = Math.max(24, Math.min(92, minDim * 0.22));
-                        const showLabel = p.widthMm >= sheet.widthMm * 0.06 && p.heightMm >= sheet.heightMm * 0.05;
-                        const labelText = `${p.refNum ? `#${p.refNum} ` : ''}${p.widthMm}×${p.heightMm}${p.rotated ? ' ↻' : ''}`;
+                        const showLabel = p.w >= sheet.widthMm * 0.06 && p.h >= sheet.heightMm * 0.05;
+                        const labelText = `${p.refNum ? `#${p.refNum} ` : ''}${p.w}×${p.h}${p.rotated ? ' ↻' : ''}`;
                         return (
-                          <g key={p.instanceId}>
+                          <g key={p.id}>
                             <title>
-                              {`${p.refNum ? `#${p.refNum} · ` : ''}${p.widthMm}×${p.heightMm} მმ${
+                              {`${p.refNum ? `#${p.refNum} · ` : ''}${p.w}×${p.h} მმ${
                                 p.rotated ? ' (მობრუნებული 90°)' : ''
                               } · X:${p.x} Y:${p.y}`}
                             </title>
                             <rect
                               x={p.x}
                               y={p.y}
-                              width={p.widthMm}
-                              height={p.heightMm}
+                              width={p.w}
+                              height={p.h}
                               fill={palette.fill}
                               stroke={palette.stroke}
                               strokeWidth={Math.max(2.5, sheet.widthMm * 0.0018)}
                             />
                             {showLabel && (
                               <text
-                                x={p.x + p.widthMm / 2}
-                                y={p.y + p.heightMm / 2}
+                                x={p.x + p.w / 2}
+                                y={p.y + p.h / 2}
                                 textAnchor="middle"
                                 dominantBaseline="middle"
                                 fontFamily="JetBrains Mono, ui-monospace, monospace"
@@ -438,6 +615,8 @@ export const SheetNestingPanel: React.FC<SheetNestingPanelProps> = ({
           </div>
         )}
       </div>
+        </>
+      )}
     </section>
   );
 };

@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   Copy,
+  FileSpreadsheet,
   GripVertical,
   Maximize2,
   Minimize2,
@@ -43,6 +44,7 @@ interface PrintableOrderSheetProps {
   readOnly?: boolean;
   catalogItems?: CncCatalogItem[];
   dimensionUnit?: DimensionUnit;
+  onOpenImport?: () => void;
 }
 
 const CUSTOM_MATERIAL_VALUE = '__custom_material__';
@@ -105,6 +107,7 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
   readOnly = false,
   catalogItems,
   dimensionUnit = 'mm',
+  onOpenImport,
 }) => {
   const {
     getStickerDefinition,
@@ -132,8 +135,10 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
     id: string;
     stickerId: string;
     label: string;
+    defaultFields: StickerDimensionField[];
   } | null>(null);
   const [draftFields, setDraftFields] = useState<StickerDimensionField[]>([]);
+  const [pendingResetFields, setPendingResetFields] = useState(false);
   const [stickerDrag, setStickerDrag] = useState<{
     mode: 'move' | 'resize';
     id: string;
@@ -360,17 +365,34 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
     setEditingNoteText('');
   };
 
-  const openFieldsEditor = (item: StickerInstance, currentFields: StickerDimensionField[]) => {
+  const openFieldsEditor = (
+    item: StickerInstance,
+    currentFields: StickerDimensionField[],
+    defaultFields: StickerDimensionField[],
+  ) => {
     if (editingFieldsTarget?.id === item.id) {
       setEditingFieldsTarget(null);
+      setPendingResetFields(false);
       return;
     }
-    setEditingFieldsTarget({ id: item.id, stickerId: item.stickerId, label: item.label });
+    setEditingFieldsTarget({
+      id: item.id,
+      stickerId: item.stickerId,
+      label: item.label,
+      defaultFields: defaultFields.map((f) => ({ ...f })),
+    });
     setDraftFields(currentFields.map((f) => ({ ...f })));
+    setPendingResetFields(false);
   };
 
   const commitFieldsEditor = () => {
     if (!editingFieldsTarget) return;
+    if (pendingResetFields) {
+      resetStickerFields(editingFieldsTarget.stickerId);
+      setPendingResetFields(false);
+      setEditingFieldsTarget(null);
+      return;
+    }
     const cleaned = draftFields
       .map((f, idx) => ({
         key: f.key.trim() || `custom_${Date.now().toString(36)}_${idx}`,
@@ -380,6 +402,7 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
       }))
       .filter((f) => f.label.length > 0);
     setStickerFields(editingFieldsTarget.stickerId, cleaned);
+    setPendingResetFields(false);
     setEditingFieldsTarget(null);
   };
 
@@ -879,11 +902,24 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
                           <Plus className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <p className="text-[9.5px] text-[#94A3B8] pl-0.5">
-                        {selectedRefForNew
-                          ? `ფიგურა #${selectedRefForNew} · რაოდენობა ცარიელი = 1 ც.`
-                          : 'რაოდენობა ცარიელი = 1 ც. · Enter-ით დამატება'}
-                      </p>
+                      <div className="flex items-center justify-between gap-2 pl-0.5">
+                        <p className="text-[9.5px] text-[#94A3B8]">
+                          {selectedRefForNew
+                            ? `ფიგურა #${selectedRefForNew} · რაოდენობა ცარიელი = 1 ც.`
+                            : 'რაოდენობა ცარიელი = 1 ც. · Enter-ით დამატება'}
+                        </p>
+                        {onOpenImport && (
+                          <button
+                            type="button"
+                            onClick={onOpenImport}
+                            className="inline-flex items-center gap-1 text-[9.5px] font-medium text-[#1D4ED8] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                            title="Excel, CSV, TXT ფაილიდან ან სურათიდან ზომების იმპორტი"
+                          >
+                            <FileSpreadsheet className="w-2.5 h-2.5" />
+                            Excel / ფოტო იმპორტი
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1316,6 +1352,7 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
                                   openFieldsEditor(
                                     item,
                                     getEffectiveFields(item.stickerId, def?.fields || []),
+                                    def?.fields || [],
                                   )
                                 }
                                 title="ველების შეცვლა / დამატება"
@@ -1526,7 +1563,10 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
       {!readOnly && editingFieldsTarget && (
         <div
           className="no-print fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
-          onClick={() => setEditingFieldsTarget(null)}
+          onClick={() => {
+            setEditingFieldsTarget(null);
+            setPendingResetFields(false);
+          }}
         >
           <div
             className="w-full max-w-md bg-card text-foreground border border-border rounded-xl shadow-2xl overflow-hidden"
@@ -1543,7 +1583,10 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setEditingFieldsTarget(null)}
+                onClick={() => {
+                  setEditingFieldsTarget(null);
+                  setPendingResetFields(false);
+                }}
                 className="p-1 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1565,6 +1608,7 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
                       const next = [...draftFields];
                       next[fIdx] = { ...next[fIdx], label: e.target.value };
                       setDraftFields(next);
+                      setPendingResetFields(false);
                     }}
                     placeholder="ველის დასახელება"
                     className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-background text-foreground placeholder:text-muted-foreground border border-input rounded-md focus:outline-none focus:border-primary"
@@ -1576,15 +1620,17 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
                       const next = [...draftFields];
                       next[fIdx] = { ...next[fIdx], unit: e.target.value };
                       setDraftFields(next);
+                      setPendingResetFields(false);
                     }}
                     placeholder="მმ"
                     className="w-14 px-2 py-1.5 text-xs text-center bg-background text-muted-foreground border border-input rounded-md focus:outline-none focus:border-primary"
                   />
                   <button
                     type="button"
-                    onClick={() =>
-                      setDraftFields(draftFields.filter((_, i) => i !== fIdx))
-                    }
+                    onClick={() => {
+                      setDraftFields(draftFields.filter((_, i) => i !== fIdx));
+                      setPendingResetFields(false);
+                    }}
                     className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-muted rounded-md cursor-pointer"
                     title="წაშლა"
                   >
@@ -1597,7 +1643,7 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
             <div className="px-4 py-3 border-t border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
                   setDraftFields([
                     ...draftFields,
                     {
@@ -1606,8 +1652,9 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
                       placeholder: '',
                       unit: 'მმ',
                     },
-                  ])
-                }
+                  ]);
+                  setPendingResetFields(false);
+                }}
                 className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -1615,15 +1662,15 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
               </button>
 
               <div className="flex items-center gap-2">
-                {fieldOverrides[editingFieldsTarget.stickerId] !== undefined && (
+                {fieldOverrides[editingFieldsTarget.stickerId] !== undefined && !pendingResetFields && (
                   <button
                     type="button"
                     onClick={() => {
-                      resetStickerFields(editingFieldsTarget.stickerId);
-                      setEditingFieldsTarget(null);
+                      setDraftFields(editingFieldsTarget.defaultFields.map((f) => ({ ...f })));
+                      setPendingResetFields(true);
                     }}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground bg-card border border-border hover:bg-muted rounded-md cursor-pointer"
-                    title="საწყისი ველების დაბრუნება"
+                    title="საწყისი ველების დაბრუნება (შენახვამდე მხოლოდ თქვენთან)"
                   >
                     <RotateCcw className="w-3 h-3" />
                     საწყისი

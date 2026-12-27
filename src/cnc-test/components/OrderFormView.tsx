@@ -3,7 +3,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Download,
+  FileSpreadsheet,
   FileUp,
   Pencil,
   Plus,
@@ -33,7 +33,7 @@ import {
 } from '../types/cnc';
 import { calculatePartsAreaSqm, calculateSheetsAreaSqm } from '../lib/cadExport';
 import { calculateDimensionStats, DimensionUnit } from '../lib/dimensionStats';
-import { downloadPrintableOrderHtml, triggerOrderPrint } from '../lib/printSheet';
+import { triggerOrderPrint } from '../lib/printSheet';
 import {
   buildDefinitionFromCustom,
   buildStarterDrawingForBuiltIn,
@@ -41,6 +41,7 @@ import {
   useCustomStickers,
 } from '../lib/customStickerStore';
 import { DimensionStatsPanel } from './DimensionStatsPanel';
+import { DimensionImportModal } from './DimensionImportModal';
 import { SheetNestingPanel } from './SheetNestingPanel';
 import { DrawingCanvas } from './DrawingCanvas';
 import { PrintableOrderSheet } from './PrintableOrderSheet';
@@ -87,6 +88,7 @@ export const OrderFormView: React.FC<OrderFormViewProps> = ({
   const [printNotice, setPrintNotice] = useState<string | null>(null);
   const [dimensionUnit, setDimensionUnit] = useState<DimensionUnit>('mm');
   const [sendingToMain, setSendingToMain] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const formRef = useRef<HTMLFormElement | null>(null);
   const [showExtras, setShowExtras] = useState(false);
   const [pricePerSqmInput, setPricePerSqmInput] = useState<string>(() => {
@@ -311,7 +313,7 @@ export const OrderFormView: React.FC<OrderFormViewProps> = ({
     update('drawingElements', starter.elements);
     setStickerFeedback({
       type: 'success',
-      text: `„${editingStickerTarget.name}“ დაუბრუნდა საწყის ვიზუალს.`,
+      text: `„${editingStickerTarget.name}“ დაუბრუნდა საწყის ვიზუალს (შენახვამდე მხოლოდ თქვენთან).`,
     });
   };
 
@@ -390,13 +392,6 @@ export const OrderFormView: React.FC<OrderFormViewProps> = ({
     triggerOrderPrint(getPrintSheetEl(), getPrintFileName(), (_kind, message) => {
       setPrintNotice(message);
     });
-  };
-
-  const handleDownloadA4Html = () => {
-    const ok = downloadPrintableOrderHtml(getPrintSheetEl(), getPrintFileName());
-    if (ok) {
-      setPrintNotice('A4 ბლანკი ჩამოიტვირთა — გახსენით ფაილი და დააჭირეთ „ამობეჭდვა / PDF-ად შენახვა“.');
-    }
   };
 
   const handleSendToMainSiteClick = async () => {
@@ -511,53 +506,64 @@ export const OrderFormView: React.FC<OrderFormViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handlePrintClick}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium text-foreground bg-card border border-border hover:bg-muted rounded-md transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Printer className="w-4 h-4" />
-            ამობეჭდვა (A4)
-          </button>
-          <button
-            type="button"
-            onClick={handleDownloadA4Html}
-            className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-muted-foreground hover:text-foreground bg-card border border-border hover:bg-muted rounded-md transition-colors whitespace-nowrap cursor-pointer"
-            title="ჩამოტვირთე მზა A4 ფაილი ამოსაბეჭდად ან PDF-ად შესანახად"
-          >
-            <Download className="w-3.5 h-3.5" />
-            A4 ფაილი
-          </button>
-          <button
-            type="button"
-            onClick={onResetDraft}
-            className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" />
-            გასუფთავება
-          </button>
-          {onSendToMainSite && (
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="inline-flex items-center h-8 rounded-lg border border-border bg-card divide-x divide-border overflow-hidden">
             <button
               type="button"
-              disabled={sendingToMain}
-              onClick={handleSendToMainSiteClick}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-60 rounded-md transition-opacity whitespace-nowrap cursor-pointer"
-              style={{ backgroundColor: 'var(--status-success)' }}
-              title="გააგზავნე მთავარი საიტის შეკვეთებში (მხოლოდ ადმინთან გამოჩნდება გააქტიურებამდე)"
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center gap-1.5 h-full px-3 text-xs font-medium text-foreground hover:bg-muted transition-colors whitespace-nowrap cursor-pointer"
+              title="ზომების იმპორტი Excel, CSV, TXT ფაილიდან, სურათიდან ან ტექსტიდან"
             >
-              <Send className="w-3.5 h-3.5" />
-              {sendingToMain ? 'იგზავნება...' : 'შეკვეთებში გაგზავნა'}
+              <FileSpreadsheet className="w-3.5 h-3.5 text-primary" />
+              <span>იმპორტი</span>
             </button>
-          )}
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold text-primary-foreground bg-primary hover:opacity-90 disabled:opacity-60 rounded-md transition-opacity whitespace-nowrap cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            {isSubmitting ? 'ინახება...' : 'შენახვა'}
-          </button>
+            <button
+              type="button"
+              onClick={handlePrintClick}
+              className="inline-flex items-center gap-1.5 h-full px-3 text-xs font-medium text-foreground hover:bg-muted transition-colors whitespace-nowrap cursor-pointer"
+              title="A4 ბლანკის ამობეჭდვა ან PDF-ად შენახვა"
+            >
+              <Printer className="w-3.5 h-3.5 text-muted-foreground" />
+              <span>ამობეჭდვა</span>
+            </button>
+            <button
+              type="button"
+              onClick={onResetDraft}
+              title="ფორმის გასუფთავება"
+              aria-label="ფორმის გასუფთავება"
+              className="inline-flex items-center justify-center h-full px-2.5 text-muted-foreground hover:text-destructive hover:bg-muted transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {onSendToMainSite && (
+              <button
+                type="button"
+                disabled={sendingToMain}
+                onClick={handleSendToMainSiteClick}
+                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold rounded-lg border transition-colors hover:opacity-90 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--status-success-bg)',
+                  borderColor: 'var(--status-success-border)',
+                  color: 'var(--status-success)',
+                }}
+                title="გააგზავნე მთავარი საიტის შეკვეთებში (მხოლოდ ადმინთან გამოჩნდება გააქტიურებამდე)"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{sendingToMain ? 'იგზავნება...' : 'გაგზავნა'}</span>
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="inline-flex items-center gap-1.5 h-8 px-3.5 text-xs font-semibold text-primary-foreground bg-primary hover:opacity-90 disabled:opacity-60 rounded-lg transition-opacity whitespace-nowrap cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{isSubmitting ? 'ინახება...' : 'შენახვა'}</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -616,6 +622,7 @@ export const OrderFormView: React.FC<OrderFormViewProps> = ({
             onChange={onChangeDraft}
             catalogItems={catalogItems}
             dimensionUnit={dimensionUnit}
+            onOpenImport={() => setImportModalOpen(true)}
           />
 
           {/* Live Dimension Statistics outside A4 (hidden on print!) */}
@@ -769,15 +776,25 @@ export const OrderFormView: React.FC<OrderFormViewProps> = ({
                     <span className="text-xs font-semibold text-foreground">
                       დეტალების ზომები ({partsAreaSqm} მ²)
                     </span>
-                    <button
-                      type="button"
-                      onClick={addPartRow}
-                      disabled={draft.parts.length >= FIELD_LIMITS.maxParts}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      დამატება
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setImportModalOpen(true)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-primary cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        იმპორტი
+                      </button>
+                      <button
+                        type="button"
+                        onClick={addPartRow}
+                        disabled={draft.parts.length >= FIELD_LIMITS.maxParts}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        დამატება
+                      </button>
+                    </div>
                   </div>
                   {draft.parts.length > 0 && (
                     <div className="border border-border rounded-lg overflow-x-auto">
@@ -1065,6 +1082,33 @@ export const OrderFormView: React.FC<OrderFormViewProps> = ({
           />
         </div>
       </div>
+      <DimensionImportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        defaultUnit={dimensionUnit}
+        existingNotesCount={draft.dimensionNotes.length}
+        existingPartsCount={draft.parts.length}
+        stickers={draft.profileStickers}
+        onDefaultUnitChange={setDimensionUnit}
+        onImportNotes={(notes, mode) => {
+          const next =
+            mode === 'replace'
+              ? notes.slice(0, FIELD_LIMITS.maxDimensionNotes)
+              : [...draft.dimensionNotes, ...notes].slice(0, FIELD_LIMITS.maxDimensionNotes);
+          update('dimensionNotes', next);
+          setSuccessMsg(`ბლანკში დაემატა ${notes.length} ზომა (ლოკალურად — შენახვამდე მხოლოდ თქვენთან).`);
+        }}
+        onImportParts={(incomingParts, mode) => {
+          const valid = incomingParts.filter((p): p is CncPart => p !== null);
+          const next =
+            mode === 'replace'
+              ? valid.slice(0, FIELD_LIMITS.maxParts)
+              : [...draft.parts, ...valid].slice(0, FIELD_LIMITS.maxParts);
+          update('parts', next);
+          setShowExtras(true);
+          setSuccessMsg(`დეტალების ცხრილში დაემატა ${valid.length} დეტალი (ლოკალურად).`);
+        }}
+      />
     </form>
   );
 };

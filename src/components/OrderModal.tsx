@@ -31,6 +31,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 
 export interface OrderFormPayload {
+  year: string;
   clientName: string;
   phone: string;
   email: string;
@@ -52,6 +53,8 @@ interface OrderModalProps {
   open: boolean;
   editingOrder: OrderDoc | null;
   currentYear: string;
+  availableYears?: string[];
+  canChangeYear?: boolean;
   catalog: CatalogItemDoc[];
   allOrders: OrderDoc[];
   onClose: () => void;
@@ -346,12 +349,15 @@ export const OrderModal: React.FC<OrderModalProps> = ({
   open,
   editingOrder,
   currentYear,
+  availableYears = [],
+  canChangeYear = false,
   catalog,
   allOrders,
   onClose,
   onSave,
   onActivateDraft,
 }) => {
+  const [orderYear, setOrderYear] = useState(currentYear);
   const [clientName, setClientName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -392,6 +398,16 @@ export const OrderModal: React.FC<OrderModalProps> = ({
     );
   }, [catalog]);
 
+  const yearOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const y of availableYears) {
+      if (/^\d{4}$/.test(y)) set.add(y);
+    }
+    if (/^\d{4}$/.test(currentYear)) set.add(currentYear);
+    if (editingOrder?.year && /^\d{4}$/.test(editingOrder.year)) set.add(editingOrder.year);
+    return Array.from(set).sort((a, b) => Number(a) - Number(b));
+  }, [availableYears, currentYear, editingOrder]);
+
   useEffect(() => {
     if (!open) {
       initKeyRef.current = null;
@@ -402,6 +418,7 @@ export const OrderModal: React.FC<OrderModalProps> = ({
     initKeyRef.current = nextKey;
 
     if (editingOrder) {
+      setOrderYear(editingOrder.year || currentYear);
       setClientName(editingOrder.clientName);
       setPhone(editingOrder.phone || '');
       setEmail(editingOrder.email || '');
@@ -433,6 +450,7 @@ export const OrderModal: React.FC<OrderModalProps> = ({
       setTaxId(editingOrder.taxId || '');
       setNote(editingOrder.note || '');
     } else {
+      setOrderYear(currentYear);
       setClientName('');
       setPhone('');
       setEmail('');
@@ -535,6 +553,11 @@ export const OrderModal: React.FC<OrderModalProps> = ({
     try {
       await onSave(
         {
+          year: editingOrder
+            ? canChangeYear && /^\d{4}$/.test(orderYear)
+              ? orderYear
+              : editingOrder.year || currentYear
+            : currentYear,
           clientName: cleanName,
           phone: clampStr(phone, 60),
           email: cleanEmail,
@@ -575,16 +598,37 @@ export const OrderModal: React.FC<OrderModalProps> = ({
     >
       <DialogContent className="sm:max-w-[580px] max-h-[90vh] overflow-y-auto p-0 gap-0">
         <DialogHeader className="px-6 pt-5 pb-4 border-b border-border">
-          <DialogTitle className="text-base font-semibold text-foreground">
-            {editingOrder
-              ? editingOrder.isAdminDraft
-                ? 'მალული შეკვეთის რედაქტირება (მხოლოდ ადმინი)'
-                : `შეკვეთა #${editingOrder.orderNumber}-ის რედაქტირება`
-              : `ახალი შეკვეთა (${currentYear})`}
-          </DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
-            ფილების ფასები ავტომატურად იანგარიშება კატალოგიდან.
-          </DialogDescription>
+          <div className="flex flex-wrap items-start justify-between gap-3 pr-6">
+            <div className="space-y-1">
+              <DialogTitle className="text-base font-semibold text-foreground">
+                {editingOrder
+                  ? editingOrder.isAdminDraft
+                    ? 'მალული შეკვეთის რედაქტირება (მხოლოდ ადმინი)'
+                    : `შეკვეთა #${editingOrder.orderNumber}-ის რედაქტირება`
+                  : `ახალი შეკვეთა (${currentYear})`}
+              </DialogTitle>
+              <DialogDescription className="text-xs text-muted-foreground">
+                ფილების ფასები ავტომატურად იანგარიშება კატალოგიდან.
+              </DialogDescription>
+            </div>
+            {editingOrder && canChangeYear && yearOptions.length > 1 && (
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground shrink-0">
+                <span className="font-medium">წელი:</span>
+                <select
+                  value={orderYear}
+                  onChange={(e) => setOrderYear(e.target.value)}
+                  aria-label="შეკვეთის წელი"
+                  className="h-8 rounded-md border border-input bg-card px-2 text-xs font-semibold text-foreground tabular-nums focus:outline-none focus:ring-2 focus:ring-ring"
+                >
+                  {yearOptions.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} noValidate>

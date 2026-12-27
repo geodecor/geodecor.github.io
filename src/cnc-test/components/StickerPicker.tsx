@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Pencil, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import {
   buildDefinitionFromCustom,
   CustomStickerRecord,
@@ -49,8 +49,24 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
     categoryOverrides,
     setStickerCategory,
     deleteCustomOrOverride,
+    hasPendingStickerChanges,
+    isSavingStickers,
+    commitPendingStickerChanges,
+    discardPendingStickerChanges,
   } = useCustomStickers();
   const [activeCat, setActiveCat] = useState<PickerTab>('all');
+  const [saveNotice, setSaveNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const handleCommitStickers = async () => {
+    setSaveNotice(null);
+    const ok = await commitPendingStickerChanges();
+    setSaveNotice(
+      ok
+        ? { type: 'ok', text: 'სტიკერების ცვლილებები შენახულია.' }
+        : { type: 'err', text: 'შენახვა ვერ მოხერხდა, სცადეთ თავიდან.' },
+    );
+    window.setTimeout(() => setSaveNotice(null), 2800);
+  };
 
   const allEntries = useMemo<PickerEntry[]>(() => {
     const customEntries: PickerEntry[] = customStickers.map((record) => {
@@ -132,6 +148,61 @@ export const StickerPicker: React.FC<StickerPickerProps> = ({
           ))}
         </div>
       </div>
+
+      {(hasPendingStickerChanges || saveNotice) && (
+        <div
+          className="px-3 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2 text-[11px]"
+          style={
+            hasPendingStickerChanges
+              ? {
+                  backgroundColor: 'var(--status-warn-bg)',
+                  color: 'var(--status-warn)',
+                }
+              : {
+                  backgroundColor:
+                    saveNotice?.type === 'err'
+                      ? 'var(--status-danger-bg)'
+                      : 'var(--status-success-bg, var(--muted))',
+                  color:
+                    saveNotice?.type === 'err'
+                      ? 'var(--status-danger)'
+                      : 'var(--status-success)',
+                }
+          }
+        >
+          {hasPendingStickerChanges ? (
+            <>
+              <span className="font-medium leading-tight">
+                შეუნახავი ცვლილებები (მხოლოდ თქვენთან)
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={isSavingStickers}
+                  onClick={() => {
+                    discardPendingStickerChanges();
+                    setSaveNotice(null);
+                  }}
+                  className="px-2 py-1 text-[10.5px] font-medium text-foreground bg-card border border-border hover:bg-muted rounded transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  გაუქმება
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingStickers}
+                  onClick={() => void handleCommitStickers()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[10.5px] font-semibold text-primary-foreground bg-primary hover:opacity-90 rounded transition-opacity cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-3 h-3" />
+                  {isSavingStickers ? 'ინახება...' : 'შენახვა'}
+                </button>
+              </div>
+            </>
+          ) : (
+            <span className="font-medium">{saveNotice?.text}</span>
+          )}
+        </div>
+      )}
 
       {visibleEntries.length === 0 ? (
         <div className="p-6 text-center text-xs text-muted-foreground leading-relaxed">

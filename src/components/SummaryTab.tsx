@@ -55,7 +55,7 @@ interface SummaryTabProps {
   crossYearChecked: boolean;
   onUpdateRateSettings: (patch: RatePatch, activityText: string) => Promise<void>;
   onExportYearExcel: () => Promise<void>;
-  onArchiveYear: () => Promise<void>;
+  onArchiveYear: (carryOverUnfinished: boolean) => Promise<void>;
   onCheckCrossYear: () => Promise<void>;
 }
 
@@ -121,7 +121,14 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
     Object.fromEntries(rateSlots.map((s) => [s.slot, String(s.percent)]))
   );
   const [confirmArchiveOpen, setConfirmArchiveOpen] = useState(false);
+  const [carryOverUnfinished, setCarryOverUnfinished] = useState(true);
   const [exporting, setExporting] = useState(false);
+
+  const nextYear = /^\d{4}$/.test(currentYear) ? String(Number(currentYear) + 1) : '';
+  const unfinishedCount = useMemo(
+    () => orders.filter((o) => !o.deletedAt && !o.completed).length,
+    [orders]
+  );
 
   const slotsSignature = rateSlots
     .map((s) => `${s.slot}:${s.enabled ? 1 : 0}:${s.label}:${s.percent}`)
@@ -508,7 +515,10 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
                   variant="destructive"
                   size="sm"
                   disabled={archiving || exporting}
-                  onClick={() => setConfirmArchiveOpen(true)}
+                  onClick={() => {
+                    setCarryOverUnfinished(true);
+                    setConfirmArchiveOpen(true);
+                  }}
                   className="h-8 px-3 text-xs font-semibold gap-1.5"
                 >
                   <Archive className="size-3.5" />
@@ -665,12 +675,33 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
             <AlertDialogTitle className="text-base font-semibold">
               {currentYear} წლის არქივაცია და გასუფთავება
             </AlertDialogTitle>
-            <AlertDialogDescription className="text-sm space-y-2">
+            <AlertDialogDescription className="text-sm space-y-2.5">
               <span className="block">
                 სისტემა ჯერ ჩამოტვირთავს <strong>{currentYear} წლის</strong> ყველა შეკვეთას{' '}
                 <strong>Excel ფაილად</strong>, შეინახავს თვეების ჯამებს ამ წლიურ შეჯამებაში და
-                შემდეგ ბაზიდან წაშლის {currentYear} წლის შეკვეთებს ლიმიტების გასათავისუფლებლად.
+                შემდეგ ბაზიდან წაშლის {carryOverUnfinished ? 'დასრულებულ და წაშლილ' : 'ყველა'}{' '}
+                {currentYear} წლის შეკვეთას ლიმიტების გასათავისუფლებლად.
               </span>
+              {nextYear && (
+                <label className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/60 p-3 text-left cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={carryOverUnfinished}
+                    onChange={(e) => setCarryOverUnfinished(e.target.checked)}
+                    className="mt-0.5 size-4 rounded border-input accent-primary shrink-0"
+                  />
+                  <span className="space-y-0.5">
+                    <span className="block text-xs font-semibold text-foreground">
+                      შეუსრულებელი შეკვეთები გადავიტანო {nextYear} წელში (არ წაიშალოს)
+                    </span>
+                    <span className="block text-[11px] text-muted-foreground">
+                      {!hasMoreOrdersInYear && unfinishedCount > 0
+                        ? `ნაპოვნია ${unfinishedCount} შეუსრულებელი შეკვეთა — გადაინაცვლებს ${nextYear} წლის სიაში.`
+                        : `არქივაციისას ყველა შეუსრულებელი შეკვეთა უსაფრთხოდ გადავა ${nextYear} წელში.`}
+                    </span>
+                  </span>
+                </label>
+              )}
               {isCurrentCalendarYear && (
                 <span className="block font-medium" style={{ color: 'var(--status-warn)' }}>
                   ყურადღება: არჩეულია მიმდინარე კალენდარული წელი ({currentYear}).
@@ -684,8 +715,9 @@ export const SummaryTab: React.FC<SummaryTabProps> = ({
               variant="destructive"
               disabled={archiving}
               onClick={() => {
+                const moveUnfinished = carryOverUnfinished;
                 setConfirmArchiveOpen(false);
-                void onArchiveYear();
+                void onArchiveYear(moveUnfinished);
               }}
               className="h-9 px-4 text-sm font-semibold"
             >

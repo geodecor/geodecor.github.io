@@ -1883,6 +1883,13 @@ export default function App() {
     if (!uid) return;
     if (existing) {
       const diffPatch: Record<string, unknown> = {};
+      if (
+        isRealAdmin &&
+        /^\d{4}$/.test(payload.year) &&
+        (existing.year ?? '') !== payload.year
+      ) {
+        diffPatch.year = payload.year;
+      }
       if (existing.clientName !== payload.clientName) diffPatch.clientName = payload.clientName;
       if ((existing.phone ?? '') !== payload.phone) diffPatch.phone = payload.phone;
       if ((existing.email ?? '') !== payload.email) diffPatch.email = payload.email;
@@ -1930,13 +1937,24 @@ export default function App() {
         const targetCol = existing.isAdminDraft ? 'draftOrders' : 'orders';
         handleFirestoreError(err, OperationType.UPDATE, `${targetCol}/${existing.id}`);
       }
+      const movedYear = typeof diffPatch.year === 'string' ? diffPatch.year : null;
       if (!existing.isAdminDraft) {
         void logActivity(
-          `შეასწორა შეკვეთა #${existing.orderNumber} — ${payload.clientName} (${formatGel(payload.totalCost)})`,
+          movedYear
+            ? `შეასწორა შეკვეთა #${existing.orderNumber} და გადაიტანა ${movedYear} წელში — ${payload.clientName}`
+            : `შეასწორა შეკვეთა #${existing.orderNumber} — ${payload.clientName} (${formatGel(payload.totalCost)})`,
           existing.orderNumber
         ).catch(() => {});
+        if (movedYear) {
+          showToast(`შეკვეთა #${existing.orderNumber} გადავიდა ${movedYear} წელში`, 'success');
+        }
       } else {
-        showToast('მალული შეკვეთა განახლდა (მხოლოდ ადმინი)', 'success');
+        showToast(
+          movedYear
+            ? `მალული შეკვეთა გადავიდა ${movedYear} წელში`
+            : 'მალული შეკვეთა განახლდა (მხოლოდ ადმინი)',
+          'success'
+        );
       }
     } else {
       const maxExisting = orders
@@ -1989,8 +2007,8 @@ export default function App() {
           tx.set(doc(db, 'orders', orderId), {
             workspaceId: WORKSPACE_ID,
             orderNumber: nextNum,
-            year: safeYear,
             ...payload,
+            year: safeYear,
             createdBy: uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -3288,10 +3306,11 @@ export default function App() {
     }
   };
 
-  const handleArchiveYear = async () => {
+  const handleArchiveYear = async (carryOverUnfinished = true) => {
     if (!uid || !isRealAdmin || archivingYear) return;
     setArchivingYear(true);
     const safeYear = /^\d{4}$/.test(currentYear) ? currentYear : String(new Date().getFullYear());
+    const targetNextYear = String(Number(safeYear) + 1);
     try {
       const [yearOrders, existingArch] = await Promise.all([
         fetchAllOrdersForYear(safeYear),
@@ -3302,7 +3321,14 @@ export default function App() {
         return;
       }
 
-      // 1. Export formatted Excel backup using FRESH archive totals BEFORE deleting anything
+      const unfinishedOrders = carryOverUnfinished
+        ? yearOrders.filter((o) => !o.deletedAt && !o.completed)
+        : [];
+      const ordersToArchive = carryOverUnfinished
+        ? yearOrders.filter((o) => !!o.deletedAt || !!o.completed)
+        : yearOrders;
+
+      // 1. Export formatted Excel backup using FRESH archive totals BEFORE changing anything
       const activeRateConfigs = getSummaryRateSlots(settings)
         .filter((r) => r.enabled)
         .map((r) => ({ label: r.label, percent: r.percent }));
@@ -3316,7 +3342,8 @@ export default function App() {
       );
 
       // 2. Group completed totals by ACTUAL completion year so cross-year orders stay in Summary
-      const totalsByYear = computeMonthlyCompletedTotalsByYear(yearOrders, safeYear);
+      const totalsByYear = computeMonthlyCompletedTotalsByYear(ordersToArchive, safeYear);
+      const hasArchiveableActive = ordersToArchive.some((o) => !o.deletedAt);
       const safeBucket = totalsByYear[safeYear] || {
         monthCounts: new Array<number>(12).fill(0),
         monthCncTotals: new Array<number>(12).fill(0),
@@ -3330,23 +3357,25 @@ export default function App() {
       const nextSafeArchivedCount = Math.min(
         1000000,
         (Number(existingArch?.archivedOrdersCount) || 0) +
-          yearOrders.filter((o) => !o.deletedAt).length
+          ordersToArchive.filter((o) => !o.deletedAt).length
       );
-      const safeArchRef = doc(db, 'yearArchives', safeYear);
-      const safeArchivePayload = {
-        workspaceId: WORKSPACE_ID,
-        year: safeYear,
-        monthCounts: mergedSafe.monthCounts,
-        monthCncTotals: mergedSafe.monthCncTotals,
-        archivedOrdersCount: nextSafeArchivedCount,
-        archivedBy: uid,
-        archivedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (existingArch) {
-        await updateDoc(safeArchRef, safeArchivePayload);
-      } else {
-        await setDoc(safeArchRef, safeArchivePayload);
+      if (hasArchiveableActive || safeBucket.orderCount > 0) {
+        const safeArchRef = doc(db, 'yearArchives', safeYear);
+        const safeArchivePayload = {
+          workspaceId: WORKSPACE_ID,
+          year: safeYear,
+          monthCounts: mergedSafe.monthCounts,
+          monthCncTotals: mergedSafe.monthCncTotals,
+          archivedOrdersCount: nextSafeArchivedCount,
+          archivedBy: uid,
+          archivedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (existingArch) {
+          await updateDoc(safeArchRef, safeArchivePayload);
+        } else {
+          await setDoc(safeArchRef, safeArchivePayload);
+        }
       }
 
       // 3. Preserve cross-year completed orders (e.g. created in 2025, completed in 2026) in targetYear archive
@@ -3383,28 +3412,59 @@ export default function App() {
         transferredCount += bucket.orderCount;
       }
 
-      // 4. Delete archived year's orders and matching trashAudit records
-      await commitBatchDeletes(yearOrders.map((o) => doc(db, 'orders', o.id)));
-      await Promise.allSettled(
-        yearOrders.filter((o) => o.deletedAt).map((o) => deleteDoc(doc(db, 'trashAudit', o.id)))
-      );
+      // 4. Carry over unfinished orders to next year (year field only; createdDate remains immutable)
+      if (unfinishedOrders.length > 0) {
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < unfinishedOrders.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const o of unfinishedOrders.slice(i, i + CHUNK_SIZE)) {
+            batch.update(doc(db, 'orders', o.id), {
+              year: targetNextYear,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+        if (!settings.years.includes(targetNextYear)) {
+          const nextYears = [...settings.years, targetNextYear]
+            .sort((a, b) => Number(a) - Number(b))
+            .slice(0, 30);
+          await saveWorkspaceSettingsPatch({ years: nextYears });
+        }
+      }
 
-      setYearArchive({
-        id: safeYear,
-        workspaceId: WORKSPACE_ID,
-        year: safeYear,
-        monthCounts: mergedSafe.monthCounts,
-        monthCncTotals: mergedSafe.monthCncTotals,
-        archivedOrdersCount: nextSafeArchivedCount,
-        archivedBy: uid,
-      });
+      // 5. Delete archived year's completed/trashed orders and matching trashAudit records
+      if (ordersToArchive.length > 0) {
+        await commitBatchDeletes(ordersToArchive.map((o) => doc(db, 'orders', o.id)));
+        await Promise.allSettled(
+          ordersToArchive
+            .filter((o) => o.deletedAt)
+            .map((o) => deleteDoc(doc(db, 'trashAudit', o.id)))
+        );
+      }
+
+      if (hasArchiveableActive || safeBucket.orderCount > 0) {
+        setYearArchive({
+          id: safeYear,
+          workspaceId: WORKSPACE_ID,
+          year: safeYear,
+          monthCounts: mergedSafe.monthCounts,
+          monthCncTotals: mergedSafe.monthCncTotals,
+          archivedOrdersCount: nextSafeArchivedCount,
+          archivedBy: uid,
+        });
+      }
       setYearCompletedExtraOrders([]);
       const crossMsg =
         transferredCount > 0
-          ? ` (${transferredCount} სხვა წელში დასრულებული შეკვეთის ჯამი გადატანილია შესაბამის წელში: ${crossYears.join(', ')})`
+          ? ` (${transferredCount} სხვა წელში დასრულებული შეკვეთის ჯამი გადატანილია: ${crossYears.join(', ')})`
+          : '';
+      const carryMsg =
+        unfinishedOrders.length > 0
+          ? `, ${unfinishedOrders.length} შეუსრულებელი შეკვეთა გადავიდა ${targetNextYear} წელში`
           : '';
       showToast(
-        `${safeYear} წელი დაარქივდა: Excel ჩამოიტვირთა, ჯამები შენახულია და წაიშალა ${yearOrders.length} შეკვეთა${crossMsg}`,
+        `${safeYear} წელი დაარქივდა: Excel ჩამოიტვირთა, წაიშალა ${ordersToArchive.length} შეკვეთა${carryMsg}${crossMsg}`,
         'success'
       );
     } catch (err) {
@@ -5107,6 +5167,8 @@ export default function App() {
         open={orderModalOpen}
         editingOrder={editingOrder}
         currentYear={currentYear}
+        availableYears={settings.years?.length ? settings.years : DEFAULT_YEARS}
+        canChangeYear={isEffectiveAdmin}
         catalog={catalog}
         allOrders={activeOrders}
         onClose={() => setOrderModalOpen(false)}
