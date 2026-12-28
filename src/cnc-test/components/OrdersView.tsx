@@ -317,7 +317,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         >
           <div
             ref={modalRef}
-            className="w-full max-w-5xl bg-card text-foreground border border-border rounded-xl my-6 overflow-hidden shadow-xl print:border-0 print:rounded-none print:my-0 print:max-w-none print:w-full print:overflow-visible print:shadow-none"
+            className="w-full max-w-5xl bg-card text-foreground border border-border rounded-xl my-6 overflow-hidden shadow-xl print:bg-white print:text-black print:border-0 print:rounded-none print:my-0 print:max-w-none print:w-full print:overflow-visible print:shadow-none"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
@@ -341,7 +341,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             </div>
 
             {/* Modal Body */}
-            <div className="p-6 space-y-5 max-h-[76vh] overflow-y-auto print:p-0 print:space-y-0 print:max-h-none print:overflow-visible">
+            <div className="p-6 space-y-5 max-h-[76vh] overflow-y-auto print:bg-white print:p-0 print:space-y-0 print:max-h-none print:overflow-visible">
               {/* Reconstructed Printable A4 Sheet */}
               <PrintableOrderSheet
                 readOnly

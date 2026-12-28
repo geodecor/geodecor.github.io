@@ -265,13 +265,26 @@ section:has(> [data-sonner-toaster]),
   :root,
   html,
   body,
-  [data-theme] {
+  [data-theme],
+  .dark {
+    --background: #ffffff !important;
+    --card: #ffffff !important;
+    --popover: #ffffff !important;
+    --secondary: #ffffff !important;
+    --muted: #f8fafc !important;
+    --accent: #f8fafc !important;
+    --surface-subtle: #ffffff !important;
+    --foreground: #000000 !important;
+    --card-foreground: #000000 !important;
+    --popover-foreground: #000000 !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
     color: #000000 !important;
     color-scheme: light !important;
   }
 
-  [data-sonner-toaster] {
+  [data-sonner-toaster],
+  [data-sonner-toast] {
     display: none !important;
   }
 }
@@ -309,13 +322,14 @@ section:has(> [data-sonner-toaster]),
 
 @page cnc-a4-landscape {
   size: A4 landscape;
-  margin: 7mm;
+  margin: 11mm 10mm;
 }
 
 @media print {
   html[data-cnc-test-active="true"],
   html[data-cnc-test-active="true"] body,
-  html[data-cnc-test-active="true"] #root {
+  html[data-cnc-test-active="true"] #root,
+  html[data-cnc-test-active="true"] #root > div {
     margin: 0 !important;
     padding: 0 !important;
     min-height: 0 !important;
@@ -324,6 +338,7 @@ section:has(> [data-sonner-toaster]),
     max-width: none !important;
     overflow: visible !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
     color: #000000 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
@@ -338,6 +353,7 @@ section:has(> [data-sonner-toaster]),
     padding: 0 !important;
     box-sizing: border-box !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
     display: block !important;
   }
 
@@ -351,6 +367,8 @@ section:has(> [data-sonner-toaster]),
     min-height: 0 !important;
     height: auto !important;
     overflow: visible !important;
+    background: #ffffff !important;
+    background-color: #ffffff !important;
     display: block !important;
   }
 
@@ -366,8 +384,8 @@ section:has(> [data-sonner-toaster]),
     padding: 0 !important;
     width: 100% !important;
     max-width: 100% !important;
-    height: 180mm !important;
-    max-height: 180mm !important;
+    height: 187mm !important;
+    max-height: 187mm !important;
     box-sizing: border-box !important;
     overflow: hidden !important;
     aspect-ratio: auto !important;

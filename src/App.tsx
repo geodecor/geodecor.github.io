@@ -4581,7 +4581,7 @@ export default function App() {
 
   // Main Application Shell
   return (
-    <div className="min-h-screen flex flex-col bg-background text-foreground">
+    <div className="min-h-screen flex flex-col bg-background text-foreground print:min-h-0 print:h-auto print:bg-white print:text-black">
       <Toaster
         position="top-right"
         offset={{ top: 68, right: 16 }}

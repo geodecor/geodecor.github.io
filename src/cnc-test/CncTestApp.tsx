@@ -358,7 +358,7 @@ function CncTestShell({
     if (!styleEl) {
       styleEl = document.createElement('style');
       styleEl.id = styleId;
-      styleEl.textContent = '@media print { @page { size: A4 landscape; margin: 5mm; } }';
+      styleEl.textContent = '@media print { @page { size: A4 landscape; margin: 11mm 10mm; } }';
       document.head.appendChild(styleEl);
     }
     return () => {

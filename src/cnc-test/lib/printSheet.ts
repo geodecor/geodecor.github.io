@@ -92,6 +92,18 @@ function cloneSheetWithLiveValues(sheetEl: HTMLElement): HTMLElement {
     el.classList.remove('hidden');
   });
 
+  // Stamp current live timestamp into the footer readout
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yyyy = now.getFullYear();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const min = String(now.getMinutes()).padStart(2, '0');
+  const tsText = `${dd}/${mm}/${yyyy}, ${hh}:${min}`;
+  clone.querySelectorAll('.print-meta-timestamp').forEach((el) => {
+    el.textContent = tsText;
+  });
+
   return clone;
 }
 
@@ -110,7 +122,7 @@ export function downloadPrintableOrderHtml(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title></title>
+  <title>GEODECOR CNC</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -120,7 +132,7 @@ ${inlineCss}
   <style>
     @page {
       size: A4 landscape;
-      margin: 5mm;
+      margin: 11mm 10mm;
     }
     html, body {
       margin: 0;
@@ -169,8 +181,8 @@ ${inlineCss}
       justify-content: center;
     }
     .export-stage .print-sheet {
-      width: 285mm;
-      height: 196mm;
+      width: 277mm;
+      height: 187mm;
       border: 1.5px solid #000000;
       background: #ffffff;
       overflow: hidden;
@@ -205,12 +217,13 @@ ${inlineCss}
       .export-stage .print-sheet {
         width: 100% !important;
         max-width: 100% !important;
-        height: 180mm !important;
-        max-height: 180mm !important;
+        height: 187mm !important;
+        max-height: 187mm !important;
         margin: 0 auto !important;
         border: 1.5px solid #000000 !important;
         box-sizing: border-box !important;
         overflow: hidden !important;
+        background: #ffffff !important;
         page-break-inside: avoid !important;
         break-inside: avoid !important;
         page-break-after: avoid !important;
@@ -234,6 +247,18 @@ ${inlineCss}
   <div class="export-stage">
     ${clone.outerHTML}
   </div>
+  <script>
+    (function () {
+      function pad(n) { return String(n).padStart(2, '0'); }
+      function refreshPrintTimestamp() {
+        var now = new Date();
+        var ts = pad(now.getDate()) + '/' + pad(now.getMonth() + 1) + '/' + now.getFullYear() + ', ' + pad(now.getHours()) + ':' + pad(now.getMinutes());
+        document.querySelectorAll('.print-meta-timestamp').forEach(function (el) { el.textContent = ts; });
+      }
+      refreshPrintTimestamp();
+      window.addEventListener('beforeprint', refreshPrintTimestamp);
+    })();
+  </script>
 </body>
 </html>`;
 

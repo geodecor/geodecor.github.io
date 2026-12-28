@@ -86,7 +86,7 @@ export function OfflineBanner() {
   return (
     <div
       role="status"
-      className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium shadow-lg"
+      className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium shadow-lg print:hidden"
       style={{
         backgroundColor: 'var(--status-warn-bg)',
         borderColor: 'var(--status-warn-border)',

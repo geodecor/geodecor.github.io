@@ -88,22 +88,19 @@ function formatDimensionNote(refNum: number | null, text: string): string {
   return `[${refNum}] ${clean}`.slice(0, FIELD_LIMITS.dimensionNoteMax);
 }
 
-function formatDisplayDate(isoDate?: string): string {
-  if (isoDate && /^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
-    const [y, m, d] = isoDate.split('-');
-    return `${d}/${m}/${y}`;
-  }
-  const now = new Date();
-  const dd = String(now.getDate()).padStart(2, '0');
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  return `${dd}/${mm}/${now.getFullYear()}`;
+function formatPrintTimestamp(date: Date = new Date()): string {
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy}, ${hh}:${min}`;
 }
 
 export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
   draft,
   onChange,
   orderNumber,
-  dateLabel,
   readOnly = false,
   catalogItems,
   dimensionUnit = 'mm',
@@ -126,7 +123,14 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
   const sheetNoteId = useId();
 
   const [fitScale, setFitScale] = useState(1);
+  const [printTimestamp, setPrintTimestamp] = useState(() => formatPrintTimestamp());
   const [dimLen, setDimLen] = useState('');
+
+  useEffect(() => {
+    const updateTs = () => setPrintTimestamp(formatPrintTimestamp());
+    window.addEventListener('beforeprint', updateTs);
+    return () => window.removeEventListener('beforeprint', updateTs);
+  }, []);
   const [dimWid, setDimWid] = useState('');
   const [dimQty, setDimQty] = useState('');
   const [editingNoteIdx, setEditingNoteIdx] = useState<number | null>(null);
@@ -522,8 +526,6 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
       draft.profileStickers.filter((item) => item.id !== id),
     );
   };
-
-  const displayDate = dateLabel || formatDisplayDate(draft.dueDate);
 
   const noteCount = draft.dimensionNotes.length;
 
@@ -1176,10 +1178,6 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
                     <strong className="font-mono font-semibold text-[#0F172A]">0 ₾</strong>
                   )}
                 </div>
-
-                <div className="text-right font-mono tabular-nums text-[11px] pt-0.5">
-                  {displayDate}
-                </div>
               </div>
             </div>
 
@@ -1547,8 +1545,13 @@ export const PrintableOrderSheet: React.FC<PrintableOrderSheetProps> = ({
             )}
 
             <div className="flex items-end justify-between gap-4">
-              <div className="text-[10px] text-[#64748B] font-mono tabular-nums">
-                {orderNumber || draft.editingOrderNumber || 'GeoDecor CNC'} · ფართობი: {enteredAreaSqm.toFixed(2)} მ²
+              <div className="text-[10px] text-[#64748B] font-mono tabular-nums flex flex-wrap items-center gap-x-1.5">
+                {orderNumber || draft.editingOrderNumber ? (
+                  <span>{orderNumber || draft.editingOrderNumber} ·</span>
+                ) : null}
+                <span>ფართობი: {enteredAreaSqm.toFixed(2)} მ²</span>
+                <span aria-hidden="true">·</span>
+                <span className="print-meta-timestamp">{printTimestamp}</span>
               </div>
               <div className="flex items-end gap-2">
                 <span className="font-medium whitespace-nowrap">ხელმოწერა:</span>
